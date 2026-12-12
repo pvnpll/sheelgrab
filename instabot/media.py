@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import time
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -48,7 +49,7 @@ def sources(message):
         data = item.get("payload")
         if isinstance(data, dict):
             links = []
-            for key in ("url", "permalink"):
+            for key in ("video_url", "media_url", "url", "permalink"):
                 link = media_url(data.get(key), True)
                 if link and link not in links:
                     links.append(link)
@@ -56,7 +57,7 @@ def sources(message):
                 direct = [x for x in links if not media_url(x)]
                 pages = [x for x in links if media_url(x)]
                 if direct:
-                    return (direct + pages)[:2]
+                    return [direct[0], *(pages or direct[1:])[:1]]
                 if not page:
                     page = pages[0]
     if page:
@@ -135,6 +136,14 @@ def reason(error):
     for marker, category in (
         ("isn't available to everyone", "audience_restricted"),
         ("certain audiences", "audience_restricted"),
+        ("empty media response", "empty_media"),
+        ("there is no video", "no_video"),
+        ("no media returned", "missing_media"),
+        ("rate-limit", "rate_limited"),
+        ("http error 500", "upstream_500"),
+        ("http error 502", "upstream_502"),
+        ("http error 503", "upstream_503"),
+        ("connection reset", "connection_reset"),
         ("429", "rate_limited"),
         ("too many requests", "rate_limited"),
         ("403", "access_denied"),
@@ -171,29 +180,51 @@ def message_video(mid):
         else "graph.instagram.com"
     )
     version = os.environ["GRAPH_VERSION"]
-    try:
-        response = httpx.get(
-            f"https://{host}/{version}/{mid}",
-            params={"fields": "attachments,shares"},
-            headers={"Authorization": "Bearer " + os.environ["IG_TOKEN"]},
-            timeout=8,
-            follow_redirects=False,
-        )
-        if response.status_code != 200:
-            logging.getLogger("sheelgrab").warning(
-                "Message media lookup HTTP %d", response.status_code
+    log = logging.getLogger("sheelgrab")
+    for field in ("attachments", "shares"):
+        try:
+            response = httpx.get(
+                f"https://{host}/{version}/{mid}",
+                params={"fields": field},
+                headers={"Authorization": "Bearer " + os.environ["IG_TOKEN"]},
+                timeout=8,
+                follow_redirects=False,
             )
-            return
-        result = response.json()
-        if result.get("id") != mid:
-            return
-        for field in ("attachments", "shares"):
+            if response.status_code != 200:
+                try:
+                    info = response.json().get("error", {})
+                    code = info.get("code")
+                    subcode = info.get("error_subcode")
+                except (AttributeError, ValueError):
+                    code = subcode = None
+                log.warning(
+                    "Message media lookup HTTP %d field=%s code=%s subcode=%s",
+                    response.status_code,
+                    field,
+                    code if type(code) is int else "-",
+                    subcode if type(subcode) is int else "-",
+                )
+                if response.status_code in (401, 403, 429) or code in (
+                    4,
+                    10,
+                    17,
+                    190,
+                    200,
+                    613,
+                ):
+                    return
+                continue
+            result = response.json()
+            if result.get("id") != mid:
+                log.warning("Message media lookup mismatched_message")
+                return
             for item in (result.get(field) or {}).get("data", []):
                 video = item.get("video_data") or {}
                 for value in (
                     video.get("url"),
                     video.get("src"),
                     item.get("file_url"),
+                    item.get("video_url"),
                     item.get("media_url"),
                     item.get("link"),
                     item.get("url"),
@@ -201,11 +232,44 @@ def message_video(mid):
                     link = media_url(value, True)
                     if link and not media_url(link):
                         return link
-        logging.getLogger("sheelgrab").warning("Message media lookup no_direct_video")
-    except (httpx.HTTPError, ValueError, TypeError, AttributeError) as error:
-        logging.getLogger("sheelgrab").warning(
-            "Message media lookup %s", type(error).__name__
-        )
+            log.warning("Message media lookup no_direct_video field=%s", field)
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError) as error:
+            log.warning("Message media lookup %s field=%s", type(error).__name__, field)
+
+
+class PublicVideo(HTMLParser):
+    """Read explicit Open Graph video tags only, never embedded scripts."""
+
+    url = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "meta" or self.url:
+            return
+        meta = dict(attrs)
+        if meta.get("property") in ("og:video", "og:video:url", "og:video:secure_url"):
+            candidate = media_url(meta.get("content"), True)
+            if candidate and not media_url(candidate):
+                self.url = candidate
+
+
+def public_video(url):
+    if not url or media_url(url) != url:
+        raise SourceError("invalid_permalink")
+    parser = PublicVideo()
+    with httpx.stream("GET", url, follow_redirects=False, timeout=10) as response:
+        if response.status_code != 200:
+            raise SourceError(f"http_{response.status_code}")
+        if not response.headers.get("content-type", "").lower().startswith("text/html"):
+            raise SourceError("non_html")
+        size = 0
+        for part in response.iter_bytes(32768):
+            size += len(part)
+            if size > 1024 * 1024:
+                break
+            parser.feed(part.decode("utf-8", errors="replace"))
+            if parser.url:
+                return parser.url
+    raise SourceError("no_public_video_tag")
 
 
 def retrieve_job(job, folder):
@@ -228,4 +292,22 @@ def retrieve_job(job, folder):
                 reason(error),
             )
             if index == len(links) - 1:
+                if media_url(url) and reason(error) in {
+                    "public_download_failed",
+                    "empty_media",
+                    "missing_media",
+                    "extraction_error",
+                    "format_unavailable",
+                }:
+                    try:
+                        direct = public_video(url)
+                        if direct not in links:
+                            fallback = folder / "public"
+                            fallback.mkdir()
+                            return retrieve(direct, fallback)
+                    except Exception as fallback_error:
+                        logging.getLogger("sheelgrab").warning(
+                            "Retrieval failed source=public_tag reason=%s",
+                            reason(fallback_error),
+                        )
                 raise

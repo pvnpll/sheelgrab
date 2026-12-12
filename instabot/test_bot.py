@@ -128,6 +128,46 @@ class Tests(unittest.TestCase):
             {"type":"share","payload":{"url":page}},
             {"type":"ig_reel","payload":{"url":cdn}}]}), cdn)
 
+    def test_lookup_field_isolation(self):
+        from media import message_video
+        url = "https://video.cdninstagram.com/clip.mp4"
+        responses = [
+            httpx.Response(500, json={"error":{"code": 1, "message":"private"}}),
+            httpx.Response(200, json={"id":"id1","shares":{"data":[{"link":url}]}}),
+        ]
+        with patch("media.httpx.get", side_effect=responses) as lookup, self.assertLogs("sheelgrab") as logs:
+            self.assertEqual(message_video("id1"), url)
+        self.assertEqual([c.kwargs["params"]["fields"] for c in lookup.call_args_list], ["attachments","shares"])
+        self.assertNotIn("private", str(logs.output))
+        self.assertIn("code=1", str(logs.output))
+
+    def test_no_extra_lookup_on_rate_limit(self):
+        from media import message_video
+        with patch("media.httpx.get", return_value=httpx.Response(429)) as lookup:
+            self.assertIsNone(message_video("id1"))
+            lookup.assert_called_once()
+
+    def test_public_video_fallback(self):
+        import tempfile
+        from media import retrieve_job
+        page = "https://www.instagram.com/reel/ABC_123/"
+        html = b'<meta property="og:video" content="https://example.com/other"><meta property="og:video:secure_url" content="https://video.cdninstagram.com/v?a=1&amp;b=2">'
+        with tempfile.TemporaryDirectory() as folder, patch("media.httpx.stream") as stream, patch(
+            "media.retrieve", side_effect=[ValueError("Instagram download failed. empty media response"), ("clip",True)]
+        ) as fetch:
+            stream.return_value.__enter__.return_value = httpx.Response(200,headers={"content-type":"text/html"},content=html)
+            self.assertEqual(retrieve_job({"url":page},Path(folder)), ("clip",True))
+            self.assertEqual(fetch.call_args.args[0], "https://video.cdninstagram.com/v?a=1&b=2")
+
+    def test_restricted_page_stops(self):
+        from media import retrieve_job
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, patch("media.httpx.stream") as stream, patch(
+            "media.retrieve", side_effect=ValueError("Instagram download failed. certain audiences")
+        ), self.assertRaises(ValueError):
+            retrieve_job({"url":"https://www.instagram.com/reel/ABC_123/"},Path(folder))
+        stream.assert_not_called()
+
     def test_message_recovery(self):
         page = "https://www.instagram.com/reel/ABC_123/"
         cdn = "https://example.fbcdn.net/clip.mp4"
