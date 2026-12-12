@@ -159,9 +159,13 @@ class Tests(unittest.TestCase):
         self.assertEqual(
             self.post.call_args.args[0], "https://graph.instagram.com/v24.0/42/messages"
         )
-        self.assertIn(
-            "example.org", self.post.call_args.kwargs["json"]["message"]["text"]
-        )
+        message = self.post.call_args.kwargs["json"]["message"]
+        payload = message["attachment"]["payload"]
+        self.assertEqual(payload["template_type"], "button")
+        self.assertEqual(payload["buttons"], [
+            {"type": "web_url", "url": "https://example.org/clip.mp4", "title": "Download Reel"}
+        ])
+        self.assertNotIn("https://", payload["text"])
         cleanup, delay = self.backend.queue[1]
         self.assertGreaterEqual(delay, 3600)
         self.send(cleanup, True)
@@ -188,6 +192,19 @@ class Tests(unittest.TestCase):
             self.post.call_args.kwargs["json"]["message"]["text"], bot.HELP
         )
 
+    def test_template_rejection(self):
+        link = "https://example.org/clip.mp4"
+        self.post.side_effect = [httpx.Response(400, json={"error": {"code": 100}}), MagicMock()]
+        bot.reply("123", "Ready", link)
+        self.assertEqual(self.post.call_count, 2)
+        self.assertEqual(self.post.call_args.kwargs["json"]["message"], {"text": "Ready\n" + link})
+
+    def test_button_timeout_no_replay(self):
+        self.post.side_effect = httpx.ReadTimeout("timeout")
+        with self.assertRaises(httpx.ReadTimeout):
+            bot.reply("123", "Ready", "https://example.org/clip.mp4")
+        self.post.assert_called_once()
+
     def test_storage(self):
         service = Cloud.__new__(Cloud)
         service.key = "worker"
@@ -212,6 +229,7 @@ class Tests(unittest.TestCase):
                 self.assertEqual(self.client.get(url).status_code, 410)
             service.signed_download(*self.backend.signed_download.call_args.args)
         args = service.bucket.blob.return_value.generate_signed_url.call_args.kwargs
+        self.assertEqual(args["response_disposition"], 'attachment; filename="sheelgrab.mp4"')
         self.assertAlmostEqual(
             args["expiration"].timestamp() - time.time(), 3600, delta=3
         )
@@ -222,9 +240,13 @@ class Tests(unittest.TestCase):
     def test_public(self):
         self.send(event({"text": os.environ["PUBLIC_REEL_TEST"]}))
         self.send(self.backend.queue[0][0], True)
-        self.assertIn(
-            "example.org", self.post.call_args.kwargs["json"]["message"]["text"]
-        )
+        message = self.post.call_args.kwargs["json"]["message"]
+        payload = message["attachment"]["payload"]
+        self.assertEqual(payload["template_type"], "button")
+        self.assertEqual(payload["buttons"], [
+            {"type": "web_url", "url": "https://example.org/clip.mp4", "title": "Download Reel"}
+        ])
+        self.assertNotIn("https://", payload["text"])
 
     def test_queue_payload(self):
         import base64

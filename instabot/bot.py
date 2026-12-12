@@ -122,18 +122,34 @@ def queue_batch(batch):
         cloud().enqueue(job)
 
 
-def reply(sender, text):
+def reply(sender, text, link=None):
     version = required("GRAPH_VERSION")
     account = required("IG_ACCOUNT_ID")
     if not re.fullmatch(r"v\d+\.\d+", version) or not account.isdigit():
         raise ValueError("Invalid Instagram configuration")
     host = "graph.facebook.com" if os.getenv("IG_LOGIN") == "unified" else "graph.instagram.com"
-    response = httpx.post(
-        f"https://{host}/{version}/{account}/messages",
-        headers={"Authorization": "Bearer " + required("IG_TOKEN")},
-        json={"recipient": {"id": sender}, "message": {"text": text}},
-        timeout=20,
-    )
+
+    def send(message):
+        return httpx.post(
+            f"https://{host}/{version}/{account}/messages",
+            headers={"Authorization": "Bearer " + required("IG_TOKEN")},
+            json={"recipient": {"id": sender}, "message": message},
+            timeout=20,
+        )
+
+    if link:
+        payload = {
+            "template_type": "button",
+            "text": text,
+            "buttons": [{"type": "web_url", "url": link, "title": "Download Reel"}],
+        }
+        response = send({"attachment": {"type": "template", "payload": payload}})
+        # Fall back only on an explicit invalid-parameter rejection. Never replay
+        # a timeout or server error that could represent a delivered message.
+        if response.status_code == 400 and response.json().get("error", {}).get("code") == 100:
+            response = send({"text": text + "\n" + link})
+    else:
+        response = send({"text": text})
     response.raise_for_status()
 
 
@@ -162,6 +178,7 @@ def process(job, backend):
     slot = digest(job["sender"] + ":" + str(job["time"] // 30))
     if not backend.claim("rate-" + slot, mid) and not backend.claimed_by(slot, mid):
         return
+    link = None
     text = HELP
     if enabled:
         text += " DM connect to pair an AI client or disconnect to clear your inbox."
@@ -180,8 +197,7 @@ def process(job, backend):
                 text = (
                     "Your MP4 is ready"
                     + ("." if audio else " (no audio track).")
-                    + " Anyone with this link can download it for one hour.\n"
-                    + link
+                    + " Anyone with this link can download it for one hour."
                 )
                 if enabled:
                     try:
@@ -194,7 +210,7 @@ def process(job, backend):
                         text += " Could not save to AI inbox."
     if time.time() - job["time"] < 23 * 3600 and backend.claim("sent-" + mid):
         try:
-            reply(job["sender"], text)
+            reply(job["sender"], text, link)
         except Exception as error:  # noqa: BLE001 - log type only at external service boundary
             # A timeout could mean Meta accepted the DM. Don't send it twice.
             logger.error("Unconfirmed Instagram reply (%s)", type(error).__name__)
