@@ -117,8 +117,9 @@ def reply(sender, text):
     account = required("IG_ACCOUNT_ID")
     if not re.fullmatch(r"v\d+\.\d+", version) or not account.isdigit():
         raise ValueError("Invalid Instagram configuration")
+    host = "graph.facebook.com" if os.getenv("IG_LOGIN") == "unified" else "graph.instagram.com"
     response = httpx.post(
-        f"https://graph.instagram.com/{version}/{account}/messages",
+        f"https://{host}/{version}/{account}/messages",
         headers={"Authorization": "Bearer " + required("IG_TOKEN")},
         json={"recipient": {"id": sender}, "message": {"text": text}},
         timeout=20,

@@ -22,7 +22,11 @@ def main():
     parser.add_argument("--identify", action="store_true", help="Verify IG_HANDLE with a token from stdin")
     args = parser.parse_args()
     version = os.environ["GRAPH_VERSION"]
-    account = "" if args.identify else os.environ["IG_ACCOUNT_ID"]
+    unified = os.getenv("IG_LOGIN") == "unified"
+    host = "graph.facebook.com" if unified else "graph.instagram.com"
+    account = os.getenv("IG_ACCOUNT_ID", "")
+    if unified and not account.isdigit():
+        sys.exit("Unified Login requires a numeric Instagram account ID.")
     if (not args.identify and not account.isdigit()) or not re.fullmatch(r"v\d+\.\d+", version):
         sys.exit("Check IG_ACCOUNT_ID and GRAPH_VERSION")
     secret = sys.stdin.read().strip() if args.identify else subprocess.check_output(
@@ -40,7 +44,7 @@ def main():
 
     def graph(path, params=None):
         request = urllib.request.Request(
-            "https://graph.instagram.com/" + version + "/" + path,
+            f"https://{host}/" + version + "/" + path,
             headers={"Authorization": "Bearer " + secret},
             data=urllib.parse.urlencode(params).encode() if params else None,
         )
@@ -52,7 +56,11 @@ def main():
                 f"Instagram HTTP {error.code}. Check token, app version and messaging permissions."
             )
 
-    profile = graph("me?fields=user_id,username")
+    profile = graph(account + "?fields=id,username" if unified else "me?fields=user_id,username")
+    if unified:
+        if str(profile.get("id")) != account:
+            sys.exit("Unexpected Instagram account ID.")
+        profile["user_id"] = account
     expected = os.environ.get("IG_HANDLE", "")
     if expected and profile.get("username", "").casefold() != expected.casefold():
         sys.exit("The Instagram token does not match the requested handle.")

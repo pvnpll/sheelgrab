@@ -13,7 +13,12 @@ billing=$(gcloud billing projects describe "$PROJECT_ID" --format='value(billing
 read -rp 'Graph API version shown in Meta (including v): ' GRAPH_VERSION
 export GRAPH_VERSION
 [[ $GRAPH_VERSION =~ ^v[0-9]+\.[0-9]+$ ]] || exit 2
-read -rsp "Instagram Login messaging token for @$IG_HANDLE (hidden): " ig_input
+export IG_LOGIN=instagram
+if [[ -n ${4:-} ]]; then
+  [[ $4 =~ ^[0-9]+$ ]] || exit 2
+  export IG_LOGIN=unified IG_ACCOUNT_ID="$4"
+fi
+read -rsp "$IG_LOGIN messaging token for @$IG_HANDLE (hidden): " ig_input
 echo
 IG_ACCOUNT_ID=$(printf %s "$ig_input" | python3 subscribe.py --identify)
 export IG_ACCOUNT_ID

@@ -298,6 +298,22 @@ class Tests(unittest.TestCase):
             subscribe.main()
             output.assert_called_once_with("42")
 
+    def test_unified(self):
+        import io
+        import subscribe
+        with (
+            patch.dict(os.environ, IG_LOGIN="unified", IG_HANDLE="example"),
+            patch("sys.argv", ["subscribe.py", "--identify"]),
+            patch("sys.stdin", io.StringIO("fixture")),
+            patch("urllib.request.urlopen", return_value=io.BytesIO(b'{"id":"42","username":"example"}')) as get,
+            patch("builtins.print") as output,
+        ):
+            subscribe.main()
+            output.assert_called_once_with("42")
+            self.assertEqual(get.call_args.args[0].full_url, "https://graph.facebook.com/v24.0/42?fields=id,username")
+            bot.reply("123", "Hello")
+            self.assertEqual(self.post.call_args.args[0], "https://graph.facebook.com/v24.0/42/messages")
+
     def test_quota_exhausted(self):
         self.send(event({"text": "https://instagram.com/reel/Example/"}))
         with patch.object(self.backend, "reserve", return_value=False), patch.object(bot,"retrieve") as fetch:

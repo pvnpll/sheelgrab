@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run from this repo in Google Cloud Shell. No credentials in command arguments.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "${BASH_SOURCE[0]}")"
+export IG_LOGIN=${IG_LOGIN:-instagram}
+[[ $IG_LOGIN == instagram || $IG_LOGIN == unified ]] || exit 2
 : "${PROJECT_ID:?Choose a Google Cloud project}"
 : "${IG_ACCOUNT_ID:?Set the Instagram professional account ID from Instagram Login}"
 : "${GRAPH_VERSION:?Set the app Graph API version, including v}"
@@ -44,7 +46,7 @@ gcloud iam service-accounts add-iam-policy-binding "$sa" --member="serviceAccoun
 gcloud tasks queues describe sheelgrab --location="$region" >/dev/null 2>&1 || gcloud tasks queues create sheelgrab --location="$region" --max-concurrent-dispatches=2 --max-dispatches-per-second=2 --max-attempts=4 --min-backoff=15s
 gcloud tasks queues add-iam-policy-binding sheelgrab --location="$region" --member="serviceAccount:$sa" --role=roles/cloudtasks.enqueuer >/dev/null
 gcloud run deploy "$name" --source=. --region="$region" --service-account="$sa" --allow-unauthenticated --cpu=2 --memory=4Gi --concurrency=3 --max-instances=3 --min-instances=0 --timeout=900s \
-  --update-env-vars="DAILY_LIMIT=30,BOT_BUCKET=$bucket,BOT_REGION=$region,IG_ACCOUNT_ID=$IG_ACCOUNT_ID,GRAPH_VERSION=$GRAPH_VERSION,BOT_SERVICE_ACCOUNT=$sa,GOOGLE_CLOUD_PROJECT=$PROJECT_ID" \
+  --update-env-vars="IG_LOGIN=$IG_LOGIN,DAILY_LIMIT=30,BOT_BUCKET=$bucket,BOT_REGION=$region,IG_ACCOUNT_ID=$IG_ACCOUNT_ID,GRAPH_VERSION=$GRAPH_VERSION,BOT_SERVICE_ACCOUNT=$sa,GOOGLE_CLOUD_PROJECT=$PROJECT_ID" \
   --set-secrets="META_APP_SECRET=sheelgrab-META-APP-SECRET:latest,VERIFY_TOKEN=sheelgrab-VERIFY-TOKEN:latest,IG_TOKEN=sheelgrab-IG-TOKEN-${IG_ACCOUNT_ID}:latest,TASK_SECRET=sheelgrab-TASK-SECRET:latest"
 url=$(gcloud run services describe "$name" --region="$region" --format='value(status.url)')
 [[ "$url" == https://* ]]

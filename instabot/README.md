@@ -2,6 +2,10 @@
 
 Send a public Instagram Reel or its direct URL by DM. The bot replies with a one-hour MP4 download link. Anyone with the link can read it until expiry. The bot responds to all eligible senders, without an allowlist. It does not analyze videos, post to a feed or require a laptop to stay on.
 
+## Unified Login (System User)
+
+From the repository root run `bash instabot/setup.sh PROJECT HANDLE REGION INSTAGRAM_ACCOUNT_ID`. Use the numeric Instagram account ID from Meta's Generate access tokens section. Enter the token only at the hidden prompt. This selects Facebook Graph for identity, subscriptions and replies. Verify the handle before typing deploy. For standalone commands export IG_LOGIN=unified and IG_ACCOUNT_ID first. Check the billing and bucket notes below. Live messaging requires testing separately.
+
 ## Deploy with Instagram Login
 
 1. In Meta's app dashboard configure Instagram API with Instagram Login for the professional account. Enable messaging access in Instagram's connected tools settings. Obtain the Instagram user ID for this integration and a long-lived Instagram user access token with `instagram_business_basic` and `instagram_business_manage_messages`. Use the app secret for webhook signing. Choose a separate random webhook verify token and keep it for Meta's callback screen. Never send credentials in chat, commit them or pass them as command-line options.
