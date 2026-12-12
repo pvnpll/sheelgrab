@@ -145,10 +145,15 @@ class InboxTest(unittest.TestCase):
         )
         self.assertIn(auth.status_code, [302, 303, 307], auth.text)
         flow = auth.headers["location"]
-        self.assertEqual(c.get(flow).status_code, 200)
+        page = c.get(flow)
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.headers["referrer-policy"], "strict-origin")
+        for origin in ("null", "https://other.example"):
+            self.assertEqual(c.post(flow, headers={"origin": origin}, data={"code": "invalid"}).status_code, 403)
         code = self.store.command(self.user, "connect").split(" is ")[1].split(".")[0]
         result = c.post(flow, headers={"origin": self.base}, data={"code": code})
         self.assertEqual(result.status_code, 303, result.text)
+        self.assertEqual(result.headers["referrer-policy"], "no-referrer")
         self.assertFalse(self.store.get("pair", code))
         grant = parse_qs(urlsplit(result.headers["location"]).query)["code"][0]
         data = {

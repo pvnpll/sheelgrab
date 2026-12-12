@@ -203,6 +203,9 @@ class Provider:
                 "Link expired. Reconnect from your AI app.", 400, headers
             )
         if request.method == "GET":
+            # Preserve Origin on same-site form POSTs without exposing the flow URL.
+            # Redirects retain no-referrer.
+            headers["Referrer-Policy"] = "strict-origin"
             dest = html.escape(data["redirect_uri"])
             response = HTMLResponse(
                 f"""<!doctype html><meta name="viewport" content="width=device-width">
