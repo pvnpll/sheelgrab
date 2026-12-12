@@ -277,9 +277,21 @@ class Tests(unittest.TestCase):
             self.backend.signed_download = MagicMock(
                 return_value="https://storage.googleapis.com/example"
             )
-            self.assertEqual(
-                self.client.get(url, follow_redirects=False).status_code, 307
-            )
+            page = self.client.get(url, follow_redirects=False)
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("Download MP4", page.text)
+            file_url = url.replace("/download/", "/file/")
+            self.assertIn(file_url.removeprefix("https://testserver"), page.text)
+            self.backend.bucket = MagicMock()
+            import io
+            blob = self.backend.bucket.blob.return_value
+            blob.open.return_value = io.BytesIO(b"video data")
+            result = self.client.get(file_url)
+            self.assertEqual(result.content, b"video data")
+            self.assertEqual(result.headers["content-disposition"], 'attachment; filename="sheelgrab.mp4"')
+            self.assertEqual(self.client.get(file_url+"x").status_code, 404)
+            with patch("bot.time.time", return_value=time.time()+3601):
+                self.assertEqual(self.client.get(file_url).status_code, 410)
             old = url.replace("/download/", "/v/") + ".mp4"
             self.assertEqual(self.client.get(old, follow_redirects=False).status_code, 307)
             self.assertEqual(

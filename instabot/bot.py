@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import RedirectResponse
+from starlette.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from google.api_core.exceptions import NotFound
 
 from cloud import Cloud, digest, signature
 import inbox
@@ -231,9 +232,11 @@ async def task(request: Request):
     return Response(status_code=204)
 
 
-@app.get("/download/{mid}/{expiry}/{token}")
-@app.get("/v/{mid}/{expiry}/{token}.mp4")
-def download(mid: str, expiry: int, token: str):
+PRIVATE = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+           "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow"}
+
+
+def verify_download(mid, expiry, token):
     path = f"/v/{mid}/{expiry}"
     expected = signature(required("TASK_SECRET"), path.encode())[7:]
     if not re.fullmatch("[0-9a-f]{64}", mid) or not hmac.compare_digest(
@@ -242,13 +245,40 @@ def download(mid: str, expiry: int, token: str):
         raise HTTPException(404)
     if expiry <= time.time() + 1:
         raise HTTPException(410, "Link expired")
-    return RedirectResponse(
-        cloud().signed_download(mid, expiry),
-        headers={
-            "Cache-Control": "private, no-store",
-            "Referrer-Policy": "no-referrer",
-        },
+
+
+@app.get("/download/{mid}/{expiry}/{token}")
+def landing(mid: str, expiry: int, token: str):
+    verify_download(mid, expiry, token)
+    template = Path(__file__).with_name("download.html").read_text()
+    return HTMLResponse(
+        template.replace("__FILE__", f"/file/{mid}/{expiry}/{token}").replace("__EXPIRY__", str(expiry)),
+        headers={**PRIVATE, "Content-Security-Policy": "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"},
     )
+
+
+@app.get("/file/{mid}/{expiry}/{token}")
+def save_mp4(mid: str, expiry: int, token: str):
+    verify_download(mid, expiry, token)
+    blob = cloud().bucket.blob("media/" + mid + ".mp4")
+    try:
+        blob.reload(timeout=10)
+    except NotFound:
+        raise HTTPException(410, "File expired") from None
+
+    def chunks():
+        with blob.open("rb", chunk_size=1024 * 1024, timeout=60) as source:
+            while block := source.read(256 * 1024):
+                yield block
+
+    return StreamingResponse(chunks(), media_type="application/octet-stream",
+        headers={**PRIVATE, "Content-Disposition": 'attachment; filename="sheelgrab.mp4"'})
+
+
+@app.get("/v/{mid}/{expiry}/{token}.mp4")
+def download(mid: str, expiry: int, token: str):
+    verify_download(mid, expiry, token)
+    return RedirectResponse(cloud().signed_download(mid, expiry), headers=PRIVATE)
 
 
 if os.getenv("AI_INBOX") == "1":

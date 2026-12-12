@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download your reel · sheelgrab</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#122b26;background:#f3f6ee;font:16px/1.5 system-ui,sans-serif}
+main{width:min(100% - 36px,420px);margin:auto;padding:clamp(22px,7vh,70px) 0}
+header{font-size:22px;font-weight:800;letter-spacing:-1px;display:flex;align-items:center;gap:9px;margin-bottom:28px}
+svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+header svg{background:#c1f580;border-radius:10px;width:36px;height:36px;padding:5px}
+section{background:white;border:1px solid #dce4d9;padding:26px 22px;border-radius:24px;box-shadow:0 8px 30px #17372009}
+h1{font-size:29px;line-height:1.15;letter-spacing:-1.2px;margin:0 0 9px}
+p{color:#52655e;font-size:15px;margin:0 0 24px}
+a,button{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;border-radius:14px;padding:15px 8px;font:inherit;font-weight:650;text-decoration:none;cursor:pointer}
+a{background:#123f33;color:white}
+button{margin-top:10px;color:#123f33;background:#eef5e9;border:0}
+[hidden]{display:none}
+aside{font-size:14px;color:#465e54;margin:22px 8px}
+#status{margin:12px 0 0;font-size:14px}
+#status:empty{display:none}
+</style>
+<main>
+<header><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M10 8l6 4-6 4z"/></svg>sheelgrab</header>
+<section>
+<h1>Your reel is ready</h1>
+<p>sheelgrab.mp4 · <span id="time">Limited-time link</span></p>
+<a id="save" href="__FILE__" download="sheelgrab.mp4"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Download MP4</a>
+<button hidden id="share">Save or share video</button>
+<button id="copy" hidden>Copy page link</button>
+<p role="status" id="status"></p>
+</section>
+<aside><strong>Instagram opened a preview?</strong><br>Use the ⋯ menu to open this page in Safari or Chrome, then tap Download MP4. On iPhone, you can also use Share → Save Video.</aside>
+</main>
+<script>
+const byId=id=>document.getElementById(id),save=byId('save'),share=byId('share'),copy=byId('copy'),statusText=byId('status');
+let file;
+function tick(){
+ const mins=Math.ceil((__EXPIRY__*1000-Date.now())/60000);
+ byId('time').textContent=mins>0?'Expires in '+mins+' min':'Link expired';
+ if(mins<=0){save.hidden=share.hidden=copy.hidden=true;statusText.textContent='Send the reel to sheelgrab again for a fresh link.'}
+}
+copy.hidden=false;
+copy.onclick=async()=>{
+ try{await navigator.clipboard.writeText(location.origin+location.pathname);statusText.textContent='Link copied. Paste it into Safari or Chrome. Anyone with the link can download the file until it expires.'}
+ catch{window.prompt('Copy this link into Safari or Chrome',location.origin+location.pathname)}
+};
+if(navigator.canShare && navigator.share && navigator.canShare({files:[new File(['x'],'sheelgrab.mp4',{type:'video/mp4'})]})){
+ share.hidden=false;
+ share.onclick=async()=>{
+  try{
+   if(!file){
+    share.disabled=true;statusText.textContent='Preparing video…';
+    const r=await fetch(save.href);
+    if(!r.ok)throw Error();
+    file=new File([await r.blob()],'sheelgrab.mp4',{type:'video/mp4'});
+    share.textContent='Open share menu';statusText.textContent='Tap Open share menu to save the video.';
+    return;
+   }
+   await navigator.share({files:[file]});statusText.textContent='';
+  }catch(e){if(e.name!=='AbortError')statusText.textContent='Open this page in Safari or Chrome to save the video.'}
+  finally{share.disabled=false}
+ };
+}
+tick();setInterval(tick,15000);
+</script>
+</html>
