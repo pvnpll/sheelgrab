@@ -27,7 +27,7 @@ python3 -m pip install -U -r requirements.txt
 python3 scripts/read.py --check
 ```
 
-YouTube also uses Node.js 22+. Keep yt-dlp up to date. No API key is required. Link access depends on platform restrictions and the host's network policy. Only process media you have permission to retrieve and use. No login or cookie import is included.
+YouTube uses Node.js 22+ or Deno 2.3+ and the yt-dlp default extras. Keep yt-dlp up to date. No API key is required. Link access depends on platform restrictions and the host's network policy. Only process media you have permission to retrieve and use. No login or cookie import is included.
 
 ## Try it
 
@@ -64,3 +64,15 @@ The script sends a normalized link to the video provider through yt-dlp. It does
 Run `python3 -m unittest discover -s tests -v` with FFmpeg installed. Tests use generated fixtures and need no network. Instagram retrieval has been exercised with a public Reel. YouTube link parsing is tested, but live YouTube retrieval remains unverified.
 
 MIT license for the code. Third-party software, models and media have their own terms.
+
+## Troubleshooting YouTube Shorts
+
+Run these inside the installed skill directory, in the same environment as the agent. Replace the example ID with your video ID.
+
+```sh
+python3 -m pip install -U "yt-dlp[default]"
+python3 scripts/read.py --check "https://youtube.com/shorts/abcdefghijk"
+python3 scripts/read.py "https://youtube.com/shorts/abcdefghijk" --frames 1
+```
+
+The check tests local dependencies only. Restart the desktop app after installing a JavaScript runtime. On macOS the script also checks standard Homebrew locations. If the network refuses YouTube or sign-in is required, use an authorized local video instead.

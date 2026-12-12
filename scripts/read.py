@@ -3,6 +3,7 @@
 import argparse
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -50,6 +51,83 @@ def dependencies(remote=False, speech=False):
     return missing
 
 
+def desktop_path():
+    """GUI-launched macOS agents may not inherit a login shell's PATH."""
+    if sys.platform == "darwin":
+        paths = os.environ.get("PATH", "").split(os.pathsep)
+        for folder in ("/opt/homebrew/bin", "/usr/local/bin"):
+            if folder not in paths and Path(folder).is_dir():
+                paths.append(folder)
+        os.environ["PATH"] = os.pathsep.join(filter(None, paths))
+
+
+def youtube_setup():
+    issues = []
+    if not importlib.util.find_spec("yt_dlp_ejs"):
+        issues.append(
+            'Install the YouTube components with python3 -m pip install -U "yt-dlp[default]".'
+        )
+    for name, minimum in (("node", (22, 0, 0)), ("deno", (2, 3, 0))):
+        if not shutil.which(name):
+            continue
+        try:
+            version = re.search(
+                r"(\d+)\.(\d+)\.(\d+)", run(name, "--version", timeout=5)
+            )
+            if version and tuple(map(int, version.groups())) >= minimum:
+                return issues
+        except (OSError, subprocess.SubprocessError):
+            continue
+    issues.append(
+        "Install Node.js 22+ or Deno 2.3+ and restart the agent so it sees the runtime on PATH."
+    )
+    return issues
+
+
+def download(*args, timeout):
+    result = subprocess.run(
+        args,
+        check=False,
+        timeout=timeout,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+    )
+    if result.returncode == 0:
+        return
+    message = result.stderr.lower()
+    youtube = args[-1].startswith("https://www.youtube.com/")
+    service = "YouTube" if youtube else "Instagram"
+    if "tunnel connection failed" in message or "unable to connect to proxy" in message:
+        raise ValueError(
+            f"The network proxy refused the connection to {service}. Check the agent's network permissions or supply a local MP4."
+        )
+    if (
+        "sign in" in message
+        or "login required" in message
+        or "private video" in message
+    ):
+        raise ValueError(
+            f"{service} requires sign-in or restricted access. Supply an authorized local file."
+        )
+    if youtube:
+        issues = youtube_setup()
+        if issues:
+            raise ValueError("YouTube setup incomplete. " + " ".join(issues))
+    error = next(
+        (
+            line
+            for line in reversed(result.stderr.splitlines())
+            if line.startswith("ERROR:")
+        ),
+        "No media returned.",
+    )
+    detail = re.sub(r"https?://\S+", "[link]", error)[:280]
+    raise ValueError(f"{service} download failed. {detail}")
+
+
 def transcribe(audio, model):
     import wave
 
@@ -83,7 +161,7 @@ def prepare(source, folder, start=0, frames=10, model=None):
     clip = folder / "reel.mp4"
     if "://" in source:
         url = canonical(source)
-        run(
+        download(
             sys.executable,
             "-m",
             "yt_dlp",
@@ -236,6 +314,7 @@ def prepare(source, folder, start=0, frames=10, model=None):
 
 
 if __name__ == "__main__":
+    desktop_path()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", nargs="?")
     parser.add_argument("--check", action="store_true", help="Check video dependencies")
@@ -254,6 +333,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.check:
         missing = dependencies(True, args.transcribe)
+        if args.source and "://" in args.source:
+            try:
+                url = canonical(args.source)
+            except ValueError as exc:
+                sys.exit(str(exc))
+            if url.startswith("https://www.youtube.com/"):
+                missing.extend(youtube_setup())
         if missing:
             sys.exit("Missing: " + ", ".join(missing))
         print("Requested dependencies found.")
