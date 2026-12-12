@@ -1,16 +1,22 @@
-# Reel Reader
+# sheelgrab
 
-Give an assistant a public Instagram Reel, YouTube Short, YouTube watch link or local video. Reel Reader prepares an MP4, timestamped stills and a speech track. Optional offline transcription adds timestamped text. Your assistant interprets the material it can actually open.
+Give an assistant a public Instagram Reel, YouTube Short, YouTube watch link or local video. sheelgrab prepares an MP4, timestamped stills and a speech track. Optional offline transcription adds timestamped text. Your assistant interprets the material it can actually open.
+
+## Install
+
+```sh
+npx skills add pvnpll/sheelgrab
+```
 
 ## Install from a download
 
-Extract the ZIP, then run the following from the parent directory with Node.js 22+.
+Extract the ZIP and name the extracted directory `sheelgrab`, then run the following from the parent directory with Node.js 22+.
 
 ```sh
-npx skills add ./reel-reader -a antigravity claude-code codex
+npx skills add ./sheelgrab -a antigravity claude-code codex
 ```
 
-Remove any clients you do not use. You can also copy the whole reel-reader directory into your project's .agents/skills/ for Antigravity or Codex, or .claude/skills/ for Claude Code. Restart the client.
+Remove any clients you do not use. You can also copy the whole sheelgrab directory into your project's .agents/skills/ for Antigravity or Codex, or .claude/skills/ for Claude Code. Restart the client.
 
 ## Set up the runtime
 
@@ -25,7 +31,7 @@ YouTube also uses Node.js 22+. Keep yt-dlp up to date. No API key is required. L
 
 ## Try it
 
-Ask your agent “Use reel-reader on this clip. Explain the hook and what happens at 12 seconds.” Include the link or file. See [sample output](examples/usage.md).
+Ask your agent “Use sheelgrab on this clip. Explain the hook and what happens at 12 seconds.” Include the link or file. See [sample output](examples/usage.md).
 
 For a direct check, run one of these commands with your own file or URL.
 

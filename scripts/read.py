@@ -260,7 +260,7 @@ if __name__ == "__main__":
         sys.exit(0)
     if not args.source:
         parser.error("Supply a URL or local video.")
-    folder = Path(tempfile.mkdtemp(prefix="reel-reader-"))
+    folder = Path(tempfile.mkdtemp(prefix="sheelgrab-"))
     try:
         print(
             json.dumps(

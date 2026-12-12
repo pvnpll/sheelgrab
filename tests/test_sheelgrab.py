@@ -6,7 +6,7 @@ from unittest.mock import patch
 from scripts.read import canonical, dependencies, prepare
 
 
-class Reader(unittest.TestCase):
+class Sheelgrab(unittest.TestCase):
     def test_instagram(self):
         self.assertEqual(
             canonical("https://instagram.com/reels/Fake_01/?share=123"),

@@ -1,6 +1,6 @@
 # Example
 
-Ask “Use reel-reader to explain how the opening of my time perception video works. Quote only words you can verify.”
+Ask “Use sheelgrab to explain how the opening of my time perception video works. Quote only words you can verify.”
 
 An example answer from a narrated sample might read as follows.
 

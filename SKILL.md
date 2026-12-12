@@ -1,5 +1,5 @@
 ---
-name: reel-reader
+name: sheelgrab
 license: MIT
 description: Read, summarize, transcribe or explain an Instagram Reel, YouTube Short, short YouTube video or local video. Use when the user shares a reel link alone or asks about its visuals, audio, timing or production.
 ---
