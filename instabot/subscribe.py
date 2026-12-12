@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,13 +49,21 @@ def main():
             headers={"Authorization": "Bearer " + secret},
             data=urllib.parse.urlencode(params).encode() if params else None,
         )
-        try:
-            with urllib.request.urlopen(request, timeout=20) as response:
-                return json.load(response)
-        except urllib.error.HTTPError as error:
-            sys.exit(
-                f"Instagram HTTP {error.code}. Check token, app version and messaging permissions."
-            )
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(request, timeout=20) as response:
+                    return json.load(response)
+            except urllib.error.HTTPError as error:
+                sys.exit(
+                    f"Instagram HTTP {error.code}. Check token, app version and messaging permissions."
+                )
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+                code = getattr(getattr(error, "reason", error), "errno", None)
+                if params or attempt == 3:
+                    sys.exit(f"Meta connection failed (errno {code}). Check the account subscription in the Meta dashboard.")
+                print("Meta connection failed. Retrying read...", file=sys.stderr)
+                time.sleep(2 ** attempt)
+
 
     profile = graph(account + "?fields=id,username" if unified else "me?fields=user_id,username")
     if unified:
