@@ -1,7 +1,8 @@
+import logging
 import re
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -32,11 +33,11 @@ def media_url(value, attachment=False):
         return
 
 
-def extract(message):
+def sources(message):
     for url in re.findall(r'https://[^\s<>"\']+', str(message.get("text", ""))):
         link = media_url(url.rstrip(".,!?)"))
         if link:
-            return link
+            return [link]
     for item in message.get("attachments") or []:
         if not isinstance(item, dict) or item.get("type") not in {
             "share",
@@ -48,29 +49,62 @@ def extract(message):
             continue
         data = item.get("payload")
         if isinstance(data, dict):
-            for key in ("permalink", "url"):
+            links = []
+            for key in ("url", "permalink"):
                 link = media_url(data.get(key), True)
-                if link:
-                    return link
-    return ""
+                if link and link not in links:
+                    links.append(link)
+            if links:
+                return sorted(
+                    links, key=lambda x: x.startswith("https://www.instagram.com/")
+                )
+    return []
 
 
-def attachment(url, folder):
+def extract(message):
+    return next(iter(sources(message)), "")
+
+
+class SourceError(ValueError):
+    """Only use fixed diagnostic labels here, never URLs or response bodies."""
+
+
+def attachment(url, folder, hops=0, started=None):
     file = folder / "attachment.mp4"
-    started = time.monotonic()
+    if started is None:
+        started = time.monotonic()
     with httpx.stream("GET", url, timeout=20, follow_redirects=False) as resp:
-        if resp.status_code != 200 or resp.headers.get("content-type", "").split(";")[
-            0
-        ] not in ("video/mp4", "application/octet-stream"):
-            raise ValueError("No direct video")
+        if resp.status_code in (301, 302, 303, 307, 308):
+            target = urljoin(url, resp.headers.get("location", ""))
+            if (
+                hops >= 3
+                or target == url
+                or media_url(target, True) != target
+                or media_url(target)
+            ):
+                raise SourceError("redirect_rejected")
+            return attachment(target, folder, hops + 1, started)
+        if resp.status_code != 200:
+            raise SourceError(f"http_{resp.status_code}")
+        mime = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+        if mime.startswith("image/"):
+            raise SourceError("preview_image")
+        if mime not in (
+            "",
+            "video/mp4",
+            "video/quicktime",
+            "application/octet-stream",
+            "binary/octet-stream",
+        ):
+            raise SourceError("non_video")
         with file.open("wb") as f:
             for chunk in resp.iter_bytes(65536):
                 if f.tell() + len(chunk) > LIMIT or time.monotonic() - started > 90:
-                    raise ValueError("Attachment limit")
+                    raise SourceError("attachment_limit")
                 f.write(chunk)
     with file.open("rb") as f:
         if f.read(8)[4:] != b"ftyp":
-            raise ValueError("Expected MP4")
+            raise SourceError("invalid_mp4")
     return str(file)
 
 
@@ -85,3 +119,38 @@ def retrieve(url, folder):
     if video.stat().st_size > LIMIT:
         raise ValueError("Output too large")
     return video, result["has_audio"]
+
+
+def reason(error):
+    if isinstance(error, SourceError):
+        return str(error)
+    for hint, label in (
+        ("requires sign-in", "restricted"),
+        ("five minutes", "duration_limit"),
+        ("Output too large", "size_limit"),
+        ("Instagram download failed", "public_download_failed"),
+        ("No single video", "missing_media"),
+        ("Missing:", "dependency_missing"),
+    ):
+        if hint in str(error):
+            return label
+    return type(error).__name__
+
+
+def retrieve_job(job, folder):
+    for index, url in enumerate([job["url"], job.get("alternate")]):
+        if not url:
+            break
+        target = folder / str(index)
+        target.mkdir()
+        try:
+            return retrieve(url, target)
+        except Exception as error:
+            logging.getLogger("sheelgrab").warning(
+                "Retrieval failed source=%s reason=%s",
+                "permalink" if media_url(url) else "attachment",
+                reason(error),
+            )
+            if index or not job.get("alternate"):
+                raise
+    raise SourceError("missing_url")

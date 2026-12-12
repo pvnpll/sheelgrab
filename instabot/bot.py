@@ -15,7 +15,7 @@ from starlette.responses import RedirectResponse
 
 from cloud import Cloud, digest, signature
 import inbox
-from media import extract, retrieve
+from media import retrieve_job, sources
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 logger = logging.getLogger("sheelgrab")
@@ -93,7 +93,8 @@ def jobs(data, account, now):
             if not now - 23 * 3600 < stamp <= now + 300:
                 continue
             command = str(msg.get("text", "")).strip().lower()
-            url = extract(msg)
+            links = sources(msg)
+            url = links[0] if links else ""
             if url:
                 command = ""
             elif command != "help" and command not in inbox.COMMANDS:
@@ -103,6 +104,7 @@ def jobs(data, account, now):
                 "id": digest(account + ":" + msg["mid"]),
                 "sender": sender,
                 "url": url,
+                "alternate": links[1] if len(links) > 1 else "",
                 "time": stamp,
                 "account": account,
             }
@@ -187,9 +189,8 @@ def process(job, backend):
     elif job["url"]:
         with TemporaryDirectory(prefix="sheelgrab-") as folder:
             try:
-                video, audio = retrieve(job["url"], Path(folder))
-            except Exception as error:  # noqa: BLE001 - log type only at external service boundary
-                logger.warning("Retrieval failed (%s)", type(error).__name__)
+                video, audio = retrieve_job(job, Path(folder))
+            except Exception:  # Each source logs a sanitized diagnostic.
                 text = FAILED
             else:
                 link = backend.store(mid, video)

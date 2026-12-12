@@ -121,6 +121,28 @@ class Tests(unittest.TestCase):
         self.send(other)
         self.assertFalse(self.backend.queue)
 
+    def test_dual_source(self):
+        url = "https://example.fbcdn.net/file?secret=private"
+        page = "https://www.instagram.com/reel/ABC_123/"
+        self.send(event({"attachments":[{"type":"ig_reel","payload":{"permalink":page,"url":url}}]}))
+        job = self.backend.queue[0][0]
+        self.assertEqual((job["url"], job["alternate"]), (url, page))
+        with patch("media.retrieve", side_effect=[ValueError(url), (Path(__file__), True)]) as fetch:
+            with self.assertLogs("sheelgrab") as logs:
+                self.send(job, True)
+        self.assertEqual([x.args[0] for x in fetch.call_args_list], [url,page])
+        self.assertNotIn("private", str(logs.output))
+        self.assertIn("attachment", self.post.call_args.kwargs["json"]["message"])
+
+    def test_reject_offsite_redirect(self):
+        from media import attachment, SourceError
+        with patch("media.httpx.stream") as stream:
+            stream.return_value.__enter__.return_value = httpx.Response(
+                302,headers={"location":"https://example.org/a.mp4"})
+            with self.assertRaises(SourceError):
+                attachment("https://example.fbcdn.net/file",Path("."))
+            stream.assert_called_once()
+
     def test_native(self):
         import subprocess
         import tempfile
@@ -152,7 +174,8 @@ class Tests(unittest.TestCase):
         job = self.backend.queue[0][0]
         self.assertEqual(job["url"], url)
         with patch("media.httpx.stream") as stream:
-            stream.return_value.__enter__.return_value = response
+            stream.return_value.__enter__.side_effect = [
+                httpx.Response(302,headers={"Location":"https://example.fbcdn.net/file"}), response]
             self.assertEqual(self.send(job, True), 204)
             self.send(job, True)
         self.post.assert_called_once()
@@ -349,7 +372,7 @@ class Tests(unittest.TestCase):
 
     def test_quota_exhausted(self):
         self.send(event({"text": "https://instagram.com/reel/Example/"}))
-        with patch.object(self.backend, "reserve", return_value=False), patch.object(bot,"retrieve") as fetch:
+        with patch.object(self.backend, "reserve", return_value=False), patch.object(bot,"retrieve_job") as fetch:
             self.send(self.backend.queue[0][0], True)
             fetch.assert_not_called()
             self.assertIn("midnight", self.post.call_args.kwargs["json"]["message"]["text"])
