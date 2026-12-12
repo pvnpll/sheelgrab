@@ -1,0 +1,283 @@
+import json
+import os
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+import bot
+from cloud import Cloud, signature
+from media import extract, media_url
+
+
+def event(msg):
+    return {
+        "object": "instagram",
+        "entry": [
+            {
+                "id": "42",
+                "messaging": [
+                    {
+                        "sender": {"id": "73"},
+                        "recipient": {"id": "42"},
+                        "timestamp": int(time.time() * 1000),
+                        "message": {"mid": "id1", **msg},
+                    }
+                ],
+            }
+        ],
+    }
+
+
+class Fake:
+    def __init__(self):
+        self.queue = []
+        self.markers = {}
+        self.deleted = []
+
+    def enqueue(self, job, delay=0):
+        self.queue.append((job, delay))
+
+    def seen(self, mid):
+        return "sent-" + mid in self.markers
+
+    def claim(self, k, owner="1"):
+        if k in self.markers:
+            return False
+        self.markers[k] = owner
+        return True
+
+    def claimed_by(self, slot, mid):
+        return self.markers["rate-" + slot] == mid
+
+    def store(self, mid, video):
+        assert video.stat().st_size > 0
+        return "https://example.org/clip.mp4"
+
+    def delete(self, mid):
+        self.deleted.append(mid)
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.backend = Fake()
+        self.client = TestClient(bot.app)
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                IG_ACCOUNT_ID="42",
+                VERIFY_TOKEN="challenge",
+                META_APP_SECRET="meta",
+                TASK_SECRET="worker",
+                GRAPH_VERSION="v24.0",
+                IG_TOKEN="test",
+            )
+        )
+        self.enterContext(patch.object(bot, "cloud", return_value=self.backend))
+        self.post = self.enterContext(patch.object(httpx, "post"))
+
+    def send(self, payload, task=False):
+        body = json.dumps(payload).encode()
+        path, key, header = (
+            ("/task", "worker", "X-Task-Signature")
+            if task
+            else ("/webhook", "meta", "X-Hub-Signature-256")
+        )
+        return self.client.post(
+            path, content=body, headers={header: signature(key, body)}
+        ).status_code
+
+    def test_handshake(self):
+        self.assertEqual(
+            self.client.get(
+                "/webhook?hub.mode=subscribe&hub.verify_token=challenge&hub.challenge=999"
+            ).text,
+            "999",
+        )
+        self.assertEqual(self.client.get("/webhook").status_code, 403)
+        for route in ("/task", "/webhook"):
+            self.assertEqual(self.client.post(route, json={}).status_code, 403)
+
+    def test_extraction(self):
+        self.assertEqual(
+            extract({"text": "Look https://instagram.com/reel/ABC_123/?si=123"}),
+            "https://www.instagram.com/reel/ABC_123/",
+        )
+        self.assertFalse(media_url("https://instagram.com.bad.example/reel/abc123"))
+        self.assertFalse(extract({"text": "https://abc.fbcdn.net/a.mp4"}))
+        self.assertFalse(media_url("https://127.0.0.1/video", True))
+
+    def test_ignore(self):
+        for msg in [{"is_echo": True}, {"is_deleted": True}, {"mid": ""}]:
+            self.assertEqual(self.send(event(msg)), 200)
+        other = event({})
+        other["entry"][0]["id"] = "43"
+        self.send(other)
+        self.assertFalse(self.backend.queue)
+
+    def test_native(self):
+        import subprocess
+        import tempfile
+
+        url = "https://example.cdninstagram.com/video"
+        with tempfile.TemporaryDirectory() as d:
+            video = Path(d) / "clip.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=blue:s=96x160:d=1",
+                    "-c:v",
+                    "libx264",
+                    video,
+                ],
+                check=True,
+            )
+            response = httpx.Response(
+                200, content=video.read_bytes(), headers={"Content-Type": "video/mp4"}
+            )
+        self.send(
+            event({"attachments": [{"type": "ig_reel", "payload": {"url": url}}]})
+        )
+        job = self.backend.queue[0][0]
+        self.assertEqual(job["url"], url)
+        with patch("media.httpx.stream") as stream:
+            stream.return_value.__enter__.return_value = response
+            self.assertEqual(self.send(job, True), 204)
+            self.send(job, True)
+        self.post.assert_called_once()
+        self.assertEqual(
+            self.post.call_args.args[0], "https://graph.instagram.com/v24.0/42/messages"
+        )
+        self.assertIn(
+            "example.org", self.post.call_args.kwargs["json"]["message"]["text"]
+        )
+        cleanup, delay = self.backend.queue[1]
+        self.assertGreaterEqual(delay, 3600)
+        self.send(cleanup, True)
+        self.assertEqual(self.backend.deleted, [job["id"]])
+
+    def test_help_and_limit(self):
+        self.send(event({"attachments": [{"type": "share", "payload": {}}]}))
+        job = self.backend.queue[0][0]
+        self.send(job, True)
+        self.send({**job, "id": "other"}, True)
+        self.post.assert_called_once()
+        self.assertEqual(
+            self.post.call_args.kwargs["json"]["message"]["text"], bot.HELP
+        )
+
+    def test_storage(self):
+        service = Cloud.__new__(Cloud)
+        service.key = "worker"
+        service.bucket = MagicMock()
+        service.credentials = MagicMock(valid=True, token="test")
+        with patch.dict(
+            os.environ,
+            BOT_SERVICE_ACCOUNT="test@example.org",
+            BOT_URL="https://testserver",
+        ):
+            url = service.store("a" * 64, "test.mp4")
+            self.backend.signed_download = MagicMock(
+                return_value="https://storage.googleapis.com/example"
+            )
+            self.assertEqual(
+                self.client.get(url, follow_redirects=False).status_code, 307
+            )
+            self.assertEqual(
+                self.client.get(url.replace("a" * 64, "b" * 64)).status_code, 404
+            )
+            with patch("bot.time.time", return_value=time.time() + 3601):
+                self.assertEqual(self.client.get(url).status_code, 410)
+            service.signed_download(*self.backend.signed_download.call_args.args)
+        args = service.bucket.blob.return_value.generate_signed_url.call_args.kwargs
+        self.assertAlmostEqual(
+            args["expiration"].timestamp() - time.time(), 3600, delta=3
+        )
+
+    @unittest.skipUnless(
+        os.getenv("PUBLIC_REEL_TEST"), "Optional live public retrieval"
+    )
+    def test_public(self):
+        self.send(event({"text": os.environ["PUBLIC_REEL_TEST"]}))
+        self.send(self.backend.queue[0][0], True)
+        self.assertIn(
+            "example.org", self.post.call_args.kwargs["json"]["message"]["text"]
+        )
+
+    def test_queue_payload(self):
+        import base64
+
+        service = Cloud.__new__(Cloud)
+        service.session = MagicMock()
+        service.key = "worker"
+        service.queue = "projects/test/locations/region/queues/sheelgrab"
+        service.endpoint = "https://bot.invalid/task"
+        service.session.post.return_value.status_code = 409
+        service.enqueue({"id": "delete-test", "delete": "test"}, 3660)
+        task = service.session.post.call_args.kwargs["json"]["task"]
+        self.assertIn("scheduleTime", task)
+        req = task["httpRequest"]
+        payload = base64.b64decode(req["body"])
+        res = self.client.post("/task", content=payload, headers=req["headers"])
+        self.assertEqual(res.status_code, 204)
+        self.assertEqual(self.backend.deleted, ["test"])
+
+    def test_unsupported_attachment(self):
+        self.send(
+            event(
+                {
+                    "attachments": [
+                        {
+                            "type": "ig_reel",
+                            "payload": {"url": "https://example.fbcdn.net/poster"},
+                        }
+                    ]
+                }
+            )
+        )
+        with patch("media.httpx.stream") as stream:
+            stream.return_value.__enter__.return_value = httpx.Response(
+                200, headers={"Content-Type": "image/jpeg"}
+            )
+            self.send(self.backend.queue[0][0], True)
+        self.assertEqual(
+            self.post.call_args.kwargs["json"]["message"]["text"], bot.FAILED
+        )
+
+    def test_timeout_wont_repeat(self):
+        self.post.side_effect = httpx.ReadTimeout("test")
+        self.send(event({"text": "hello"}))
+        with self.assertLogs("sheelgrab", level="ERROR"):
+            for _ in range(2):
+                self.send(self.backend.queue[0][0], True)
+        self.post.assert_called_once()
+
+    def test_switch_ignores_old_jobs_but_keeps_cleanup(self):
+        self.send(event({"text": "hello"}))
+        old = self.backend.queue[0][0]
+        with patch.dict(os.environ, IG_ACCOUNT_ID="84"):
+            self.send(old, True)
+            self.send({"delete": old["id"], "id": "delete-" + old["id"]}, True)
+        self.post.assert_not_called()
+        self.assertEqual(self.backend.deleted, [old["id"]])
+
+    def test_deploy_rejects_wrong_account(self):
+        import io
+        import subscribe
+        with (
+            patch.dict(os.environ, PROJECT_ID="example"),
+            patch("sys.argv", ["subscribe.py", "--verify-only"]),
+            patch("subprocess.check_output", return_value="test") as secret,
+            patch("urllib.request.urlopen", return_value=io.BytesIO(b'{"user_id":"99"}')),
+            self.assertRaisesRegex(SystemExit, "different account"),
+        ):
+            subscribe.main()
+        self.assertIn("--secret=sheelgrab-IG-TOKEN-42", secret.call_args.args[0])

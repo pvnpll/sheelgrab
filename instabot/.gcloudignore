@@ -1,0 +1,9 @@
+*
+!Dockerfile
+!requirements.txt
+!bot.py
+!media.py
+!cloud.py
+!vendor/
+!vendor/reader.py
+!vendor/LICENSE

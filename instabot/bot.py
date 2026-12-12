@@ -1,0 +1,192 @@
+import hmac
+import json
+import logging
+import os
+import re
+import time
+from functools import lru_cache
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request, Response
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import RedirectResponse
+
+from cloud import Cloud, digest, signature
+from media import extract, retrieve
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+logger = logging.getLogger("sheelgrab")
+cloud = lru_cache(maxsize=1)(Cloud)
+HELP = "Share a public Instagram Reel or paste its direct https://www.instagram.com/reel/ link. Only send videos you have permission to download."
+FAILED = "I couldn’t retrieve this video. Try pasting the public Reel link directly. Private, restricted and oversized clips may be unavailable."
+
+
+def required(name):
+    value = os.environ.get(name)
+    if not value:
+        raise HTTPException(503, "Bot configuration incomplete")
+    return value
+
+
+@app.get("/health")
+def health():
+    return {"service": "sheelgrab", "mode": "instagram-login"}
+
+
+@app.get("/webhook")
+def verify(request: Request):
+    q = request.query_params
+    if q.get("hub.mode") != "subscribe" or not hmac.compare_digest(
+        q.get("hub.verify_token", "").encode(), required("VERIFY_TOKEN").encode()
+    ):
+        raise HTTPException(403)
+    return Response(q.get("hub.challenge", ""), media_type="text/plain")
+
+
+async def signed(request, header, secret):
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > 1024 * 1024:
+            raise HTTPException(413)
+    expected = signature(required(secret), raw)
+    if not hmac.compare_digest(
+        expected.encode(), request.headers.get(header, "").encode()
+    ):
+        raise HTTPException(403)
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise HTTPException(400) from None
+    if not isinstance(data, dict):
+        raise HTTPException(400)
+    return data
+
+
+def jobs(data, account, now):
+    if data.get("object") != "instagram":
+        return
+    for entry in data.get("entry", []):
+        if entry.get("id") != account:
+            continue
+        for event in entry.get("messaging", []):
+            msg = event.get("message") or {}
+            sender = str(event.get("sender", {}).get("id", ""))
+            if (
+                not msg.get("mid")
+                or msg.get("is_echo")
+                or msg.get("is_deleted")
+                or sender == account
+                or not re.fullmatch("[0-9]+", sender)
+                or event.get("recipient", {}).get("id") != account
+            ):
+                continue
+            stamp = event.get("timestamp", 0)
+            if not isinstance(stamp, (int, float)):
+                continue
+            stamp = int(stamp / 1000) if stamp > 10**11 else int(stamp)
+            if not now - 23 * 3600 < stamp <= now + 300:
+                continue
+            yield {
+                "id": digest(account + ":" + msg["mid"]),
+                "sender": sender,
+                "url": extract(msg),
+                "time": stamp,
+                "account": account,
+            }
+
+
+@app.post("/webhook")
+async def webhook(request: Request):
+    data = await signed(request, "x-hub-signature-256", "META_APP_SECRET")
+    batch = list(jobs(data, required("IG_ACCOUNT_ID"), int(time.time())))
+    if batch:
+        await run_in_threadpool(queue_batch, batch)
+    return {"ok": True}
+
+
+def queue_batch(batch):
+    for job in batch:
+        cloud().enqueue(job)
+
+
+def reply(sender, text):
+    version = required("GRAPH_VERSION")
+    account = required("IG_ACCOUNT_ID")
+    if not re.fullmatch(r"v\d+\.\d+", version) or not account.isdigit():
+        raise ValueError("Invalid Instagram configuration")
+    response = httpx.post(
+        f"https://graph.instagram.com/{version}/{account}/messages",
+        headers={"Authorization": "Bearer " + required("IG_TOKEN")},
+        json={"recipient": {"id": sender}, "message": {"text": text}},
+        timeout=20,
+    )
+    response.raise_for_status()
+
+
+def process(job, backend):
+    mid = job["id"]
+    if job.get("delete"):
+        backend.delete(job["delete"])
+        return
+    if (
+        job["account"] != required("IG_ACCOUNT_ID")
+        or time.time() - job["time"] >= 23 * 3600
+        or backend.seen(mid)
+    ):
+        return
+    # One request per sender per 30-second window, including help replies.
+    slot = digest(job["sender"] + ":" + str(job["time"] // 30))
+    if not backend.claim("rate-" + slot, mid) and not backend.claimed_by(slot, mid):
+        return
+    text = HELP
+    if job["url"]:
+        with TemporaryDirectory(prefix="sheelgrab-") as folder:
+            try:
+                video, audio = retrieve(job["url"], Path(folder))
+            except Exception as error:  # noqa: BLE001 - log type only at external service boundary
+                logger.warning("Retrieval failed (%s)", type(error).__name__)
+                text = FAILED
+            else:
+                link = backend.store(mid, video)
+                backend.enqueue({"id": "delete-" + mid, "delete": mid}, delay=3660)
+                text = (
+                    "Your MP4 is ready"
+                    + ("." if audio else " (no audio track).")
+                    + " Anyone with this link can download it for one hour.\n"
+                    + link
+                )
+    if time.time() - job["time"] < 23 * 3600 and backend.claim("sent-" + mid):
+        try:
+            reply(job["sender"], text)
+        except Exception as error:  # noqa: BLE001 - log type only at external service boundary
+            # A timeout could mean Meta accepted the DM. Don't send it twice.
+            logger.error("Unconfirmed Instagram reply (%s)", type(error).__name__)
+
+
+@app.post("/task")
+async def task(request: Request):
+    job = await signed(request, "x-task-signature", "TASK_SECRET")
+    await run_in_threadpool(process, job, cloud())
+    return Response(status_code=204)
+
+
+@app.get("/v/{mid}/{expiry}/{token}.mp4")
+def download(mid: str, expiry: int, token: str):
+    path = f"/v/{mid}/{expiry}"
+    expected = signature(required("TASK_SECRET"), path.encode())[7:]
+    if not re.fullmatch("[0-9a-f]{64}", mid) or not hmac.compare_digest(
+        expected.encode(), token.encode()
+    ):
+        raise HTTPException(404)
+    if expiry <= time.time() + 1:
+        raise HTTPException(410, "Link expired")
+    return RedirectResponse(
+        cloud().signed_download(mid, expiry),
+        headers={
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+        },
+    )

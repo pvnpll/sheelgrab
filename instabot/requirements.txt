@@ -1,0 +1,5 @@
+fastapi==0.141.1
+uvicorn==0.52.1
+httpx==0.28.1
+yt-dlp==2026.12.6
+google-cloud-storage>=3,<4

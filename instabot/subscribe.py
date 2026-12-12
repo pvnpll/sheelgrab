@@ -1,0 +1,76 @@
+"""Check Instagram Login identity and subscribe this app to DMs from Cloud Shell."""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--subscribe",
+        action="store_true",
+        help="Enable messages for this app after verifying identity",
+    )
+    parser.add_argument("--verify-only", action="store_true", help="Check account identity without reading subscriptions")
+    args = parser.parse_args()
+    version = os.environ["GRAPH_VERSION"]
+    account = os.environ["IG_ACCOUNT_ID"]
+    if not account.isdigit() or not re.fullmatch(r"v\d+\.\d+", version):
+        sys.exit("Check IG_ACCOUNT_ID and GRAPH_VERSION")
+    secret = subprocess.check_output(
+        [
+            "gcloud",
+            "secrets",
+            "versions",
+            "access",
+            "latest",
+            f"--secret=sheelgrab-IG-TOKEN-{account}",
+            "--project=" + os.environ["PROJECT_ID"],
+        ],
+        text=True,
+    ).strip()
+
+    def graph(path, params=None):
+        request = urllib.request.Request(
+            "https://graph.instagram.com/" + version + "/" + path,
+            headers={"Authorization": "Bearer " + secret},
+            data=urllib.parse.urlencode(params).encode() if params else None,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            sys.exit(
+                f"Instagram HTTP {error.code}. Check token, app version and messaging permissions."
+            )
+
+    profile = graph("me?fields=user_id,username")
+    if str(profile.get("user_id")) != account:
+        sys.exit("Token belongs to a different account. No changes made.")
+    print("Verified @" + profile["username"])
+    if args.verify_only:
+        return
+    path = account + "/subscribed_apps"
+    if args.subscribe:
+        existing = graph(path).get("data", [])
+        # Preserve unrelated subscriptions. The list may contain other apps.
+        if existing:
+            print(
+                "Existing subscriptions detected. Use the Meta dashboard to add messages without replacing other fields."
+            )
+        elif not graph(path, {"subscribed_fields": "messages"}).get("success"):
+            sys.exit("Meta did not confirm the subscription.")
+    print("Visible subscriptions:")
+    for row in graph(path).get("data", []):
+        print(row.get("name", row.get("id")), row.get("subscribed_fields", []))
+
+
+if __name__ == "__main__":
+    main()

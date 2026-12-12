@@ -86,3 +86,7 @@ python3 scripts/read.py "https://youtube.com/shorts/abcdefghijk" --frames 1
 ```
 
 The check tests local dependencies only. Restart the desktop app after installing a JavaScript runtime. On macOS the script also checks standard Homebrew locations. If the network refuses YouTube or sign-in is required, use an authorized local video instead.
+
+## Instagram DM bot
+
+The optional [sheelgrab-instabot service](instabot/README.md) lives in `instabot/`. It uses Instagram Login and Google Cloud to reply to eligible DMs with a temporary MP4 link. Installing the skill does not deploy the service. Run deployment commands from the instabot directory. Never commit account tokens or secret files.
