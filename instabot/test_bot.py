@@ -167,8 +167,19 @@ class Tests(unittest.TestCase):
         self.send(cleanup, True)
         self.assertEqual(self.backend.deleted, [job["id"]])
 
+    def test_no_automatic_help_loop(self):
+        for msg in ({}, {"text": "hello"}, {"text": bot.HELP},
+                    {"text": "Share a public Instagram Reel or paste its direct https://www.instagram.com/reel/ link."},
+                    {"attachments": [{"type": "share", "payload": {}}]},
+                    {"is_echo": True, "text": "help"}, {"is_self": True, "text": "help"}):
+            self.assertEqual(self.send(event(msg)), 200)
+        self.assertFalse(self.backend.queue)
+        self.send({"id": "old", "time": int(time.time()), "account": "42",
+                   "sender": "73", "url": ""}, True)
+        self.post.assert_not_called()
+
     def test_help_and_limit(self):
-        self.send(event({"attachments": [{"type": "share", "payload": {}}]}))
+        self.send(event({"text":" HELP "}))
         job = self.backend.queue[0][0]
         self.send(job, True)
         self.send({**job, "id": "other"}, True)
@@ -257,14 +268,14 @@ class Tests(unittest.TestCase):
 
     def test_timeout_wont_repeat(self):
         self.post.side_effect = httpx.ReadTimeout("test")
-        self.send(event({"text": "hello"}))
+        self.send(event({"text": "help"}))
         with self.assertLogs("sheelgrab", level="ERROR"):
             for _ in range(2):
                 self.send(self.backend.queue[0][0], True)
         self.post.assert_called_once()
 
     def test_switch_ignores_old_jobs_but_keeps_cleanup(self):
-        self.send(event({"text": "hello"}))
+        self.send(event({"text": "help"}))
         old = self.backend.queue[0][0]
         with patch.dict(os.environ, IG_ACCOUNT_ID="84"):
             self.send(old, True)

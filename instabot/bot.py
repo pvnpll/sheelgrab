@@ -20,7 +20,7 @@ from media import extract, retrieve
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 logger = logging.getLogger("sheelgrab")
 cloud = lru_cache(maxsize=1)(Cloud)
-HELP = "Share a public Instagram Reel or paste its direct https://www.instagram.com/reel/ link. Only send videos you have permission to download."
+HELP = "Share a public Instagram Reel or paste its direct link. Only send videos you have permission to download."
 FAILED = "I couldn’t retrieve this video. Try pasting the public Reel link directly. Private, restricted and oversized clips may be unavailable."
 
 
@@ -79,6 +79,8 @@ def jobs(data, account, now):
                 not msg.get("mid")
                 or msg.get("is_echo")
                 or msg.get("is_deleted")
+                or msg.get("is_self")
+                or msg.get("is_unsupported")
                 or sender == account
                 or not re.fullmatch("[0-9]+", sender)
                 or event.get("recipient", {}).get("id") != account
@@ -91,11 +93,16 @@ def jobs(data, account, now):
             if not now - 23 * 3600 < stamp <= now + 300:
                 continue
             command = str(msg.get("text", "")).strip().lower()
+            url = extract(msg)
+            if url:
+                command = ""
+            elif command != "help" and command not in inbox.COMMANDS:
+                continue
             yield {
-                "command": command if command in inbox.COMMANDS else "",
+                "command": command,
                 "id": digest(account + ":" + msg["mid"]),
                 "sender": sender,
-                "url": extract(msg),
+                "url": url,
                 "time": stamp,
                 "account": account,
             }
@@ -147,6 +154,9 @@ def process(job, backend):
         if backend.claim("sent-" + mid):
             text = inbox.Store(backend).command(inbox.owner(backend, job["sender"]), command)
             reply(job["sender"], text)
+        return
+    # Also silence fallback jobs queued by older revisions.
+    if not job.get("url") and command != "help":
         return
     # One request per sender per 30-second window, including help replies.
     slot = digest(job["sender"] + ":" + str(job["time"] // 30))
