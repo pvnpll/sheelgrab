@@ -112,3 +112,28 @@ class Cloud:
             self.bucket.blob("media/" + mid + ".mp4").delete(timeout=20)
         except NotFound:
             pass
+
+    def reserve(self, mid, limit):
+        """Count distinct jobs atomically, by India calendar date."""
+        from datetime import timedelta, timezone
+        day = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+        for attempt in range(6):
+            blob = self.bucket.blob("markers/quota-" + day.isoformat())
+            try:
+                blob.reload(timeout=10)
+                version = blob.generation
+                ids = json.loads(blob.download_as_text(if_generation_match=version, timeout=10))
+            except NotFound:
+                version, ids = 0, []
+            except PreconditionFailed:
+                continue
+            if mid in ids:
+                return True
+            if len(ids) >= limit:
+                return False
+            try:
+                blob.upload_from_string(json.dumps(ids + [mid]), if_generation_match=version, timeout=10)
+                return True
+            except PreconditionFailed:
+                time.sleep(.05 * (attempt + 1))
+        raise RuntimeError("Quota update busy")

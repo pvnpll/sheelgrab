@@ -19,12 +19,13 @@ def main():
         help="Enable messages for this app after verifying identity",
     )
     parser.add_argument("--verify-only", action="store_true", help="Check account identity without reading subscriptions")
+    parser.add_argument("--identify", action="store_true", help="Verify IG_HANDLE with a token from stdin")
     args = parser.parse_args()
     version = os.environ["GRAPH_VERSION"]
-    account = os.environ["IG_ACCOUNT_ID"]
-    if not account.isdigit() or not re.fullmatch(r"v\d+\.\d+", version):
+    account = "" if args.identify else os.environ["IG_ACCOUNT_ID"]
+    if (not args.identify and not account.isdigit()) or not re.fullmatch(r"v\d+\.\d+", version):
         sys.exit("Check IG_ACCOUNT_ID and GRAPH_VERSION")
-    secret = subprocess.check_output(
+    secret = sys.stdin.read().strip() if args.identify else subprocess.check_output(
         [
             "gcloud",
             "secrets",
@@ -52,6 +53,15 @@ def main():
             )
 
     profile = graph("me?fields=user_id,username")
+    expected = os.environ.get("IG_HANDLE", "")
+    if expected and profile.get("username", "").casefold() != expected.casefold():
+        sys.exit("The Instagram token does not match the requested handle.")
+    if args.identify:
+        uid = str(profile.get("user_id", ""))
+        if not expected or not uid.isdigit():
+            sys.exit("Missing Instagram handle or professional account ID.")
+        print(uid)
+        return
     if str(profile.get("user_id")) != account:
         sys.exit("Token belongs to a different account. No changes made.")
     print("Verified @" + profile["username"])

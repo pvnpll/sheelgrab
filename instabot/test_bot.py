@@ -41,6 +41,9 @@ class Fake:
     def enqueue(self, job, delay=0):
         self.queue.append((job, delay))
 
+    def reserve(self, mid, limit):
+        return True
+
     def seen(self, mid):
         return "sent-" + mid in self.markers
 
@@ -281,3 +284,34 @@ class Tests(unittest.TestCase):
         ):
             subscribe.main()
         self.assertIn("--secret=sheelgrab-IG-TOKEN-42", secret.call_args.args[0])
+
+    def test_identity_preflight(self):
+        import io
+        import subscribe
+        with (
+            patch.dict(os.environ, IG_HANDLE="Example"),
+            patch("sys.argv", ["subscribe.py", "--identify"]),
+            patch("sys.stdin", io.StringIO("fixture")),
+            patch("urllib.request.urlopen", return_value=io.BytesIO(b'{"user_id":"42","username":"example"}')),
+            patch("builtins.print") as output,
+        ):
+            subscribe.main()
+            output.assert_called_once_with("42")
+
+    def test_quota_exhausted(self):
+        self.send(event({"text": "https://instagram.com/reel/Example/"}))
+        with patch.object(self.backend, "reserve", return_value=False), patch.object(bot,"retrieve") as fetch:
+            self.send(self.backend.queue[0][0], True)
+            fetch.assert_not_called()
+            self.assertIn("midnight", self.post.call_args.kwargs["json"]["message"]["text"])
+
+    def test_quota_race_and_retry(self):
+        from google.api_core.exceptions import PreconditionFailed
+        service = Cloud.__new__(Cloud)
+        service.bucket = MagicMock()
+        blob = service.bucket.blob.return_value
+        blob.download_as_text.side_effect = ["[]", '["first"]', '["first"]']
+        blob.upload_from_string.side_effect = PreconditionFailed("race")
+        self.assertFalse(service.reserve("second", 1))
+        self.assertTrue(service.reserve("first", 1))
+        self.assertEqual(blob.upload_from_string.call_count, 1)

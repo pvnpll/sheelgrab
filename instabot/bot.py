@@ -142,7 +142,9 @@ def process(job, backend):
     if not backend.claim("rate-" + slot, mid) and not backend.claimed_by(slot, mid):
         return
     text = HELP
-    if job["url"]:
+    if job["url"] and not backend.reserve(mid, int(os.getenv("DAILY_LIMIT", "30"))):
+        text = "Today’s download limit has been reached. Try again after midnight in India."
+    elif job["url"]:
         with TemporaryDirectory(prefix="sheelgrab-") as folder:
             try:
                 video, audio = retrieve(job["url"], Path(folder))

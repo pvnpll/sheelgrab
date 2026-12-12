@@ -54,3 +54,11 @@ One deployment answers one account at a time. Each account has its own Secret Ma
 3. Confirm the printed handle. Keep the same webhook URL and verify token. Enable messages on the new account using Meta's dashboard or the subscription helper, then test with a DM. Revoke the old token and remove obsolete secret access once you no longer need rollback.
 
 The new revision ignores old-account tasks. In-flight jobs on the old revision can finish. Existing download links keep their original expiry and scheduled cleanup as long as the task key, service and bucket stay unchanged. Switching Meta apps also requires replacing the app secret and setting up the new webhook and permissions.
+
+## Guided first deployment from Cloud Shell
+
+From the repository root run `bash instabot/setup.sh PROJECT_ID HANDLE us-central1` with the actual project ID and handle (without @). The project must already have billing enabled. Enter the Graph API version and Instagram Login token at the prompts. The helper checks the token against the requested username and resolves the professional account ID. Type `deploy` only after checking the target. For the first deployment supply the Meta app secret and your own random webhook verify token in the hidden prompts. Save that verify token privately for Meta. Existing secrets are reused. If an existing Instagram token has expired, add a new version in Secret Manager before redeploying.
+
+In the Meta app, configure the callback for Instagram Login. Avoid replacing an unrelated active callback. Save the same verify token and enable messages. Return to the prompt and type `subscribe` to request the account subscription. Existing subscriptions require a manual check. Confirm with an app-role test DM before opening access to the public.
+
+The default shared quota is 30 distinct retrieval jobs per India calendar day, including failed retrievals. The worker uses a Cloud Storage generation check to coordinate concurrent jobs. This does not cap all charges. Incoming requests, repeated file downloads, secret versions and container images can still generate usage. Check billing alerts and artifact retention before launch.
