@@ -65,6 +65,16 @@ Run `python3 -m unittest discover -s tests -v` with FFmpeg installed. Tests use 
 
 MIT license for the code. Third-party software, models and media have their own terms.
 
+## Optional YouTube analysis in remote sessions
+
+If direct retrieval fails and you only need an explanation, Google's [Gemini video API](https://ai.google.dev/gemini-api/docs/video-understanding) accepts eligible public YouTube URLs. Set GEMINI_API_KEY in the remote runner's secret manager, restart the session, then run
+
+```sh
+python3 scripts/read.py --gemini "https://youtube.com/shorts/abcdefghijk"
+```
+
+Replace the example ID with your Short. This mode needs only Python and access to Google's API. It sends the canonical watch URL and a fixed analysis prompt to Google. It returns generated text, with no MP4 or extracted frames. The standard download mode never invokes Gemini. Use only where your network and data policies permit. Google API quotas and charges may apply. Set SHEELGRAB_GEMINI_MODEL to a supported video model if the default gemini-2.5-flash is unavailable. Never put keys in a prompt or repository.
+
 ## Troubleshooting YouTube Shorts
 
 Run these inside the installed skill directory, in the same environment as the agent. Replace the example ID with your video ID.

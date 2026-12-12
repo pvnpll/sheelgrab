@@ -84,12 +84,15 @@ class Shorts(unittest.TestCase):
     def test_network_error(self):
         from scripts.read import download
 
-        with patch(
-            "subprocess.run",
-            return_value=subprocess.CompletedProcess(
-                [], 1, stderr="Tunnel connection failed: 403 Forbidden"
+        with (
+            patch(
+                "subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    [], 1, stderr="Tunnel connection failed: 403 Forbidden"
+                ),
             ),
-        ), self.assertRaisesRegex(ValueError, "proxy refused.*YouTube"):
+            self.assertRaisesRegex(ValueError, "proxy refused.*YouTube"),
+        ):
             download("https://www.youtube.com/watch?v=abcdefghijk", timeout=1)
 
     def test_old_runtime(self):
@@ -111,3 +114,70 @@ class Shorts(unittest.TestCase):
             patch("importlib.util.find_spec", return_value=True),
         ):
             self.assertEqual(youtube_setup(), [])
+
+
+class Gemini(unittest.TestCase):
+    url = "https://youtube.com/shorts/C9mrcVr5qu4?si=example"
+
+    def test_public_short(self):
+        import io
+        import json
+
+        from scripts.read import analyze_youtube
+
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "example-key"}),
+            patch("urllib.request.urlopen") as send,
+        ):
+            send.return_value = io.BytesIO(
+                b'{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"sample"}]}}]}'
+            )
+            result = analyze_youtube(self.url)
+            request = send.call_args.args[0]
+            body = json.loads(request.data)
+            self.assertEqual(
+                body["contents"][0]["parts"][0]["fileData"]["fileUri"],
+                "https://www.youtube.com/watch?v=C9mrcVr5qu4",
+            )
+            self.assertNotIn("example-key", request.full_url + json.dumps(result))
+            self.assertEqual(result["analysis"], "sample")
+            self.assertNotIn("video", result)
+
+    def test_refuse_non_youtube_and_missing_key(self):
+        from scripts.read import analyze_youtube
+
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": ""}),
+            patch("urllib.request.urlopen") as send,
+        ):
+            for source in ("https://instagram.com/reel/Fake_01/", self.url, "clip.mp4"):
+                with self.assertRaises(ValueError):
+                    analyze_youtube(source)
+            send.assert_not_called()
+
+    def test_quota(self):
+        from urllib.error import HTTPError
+
+        from scripts.read import analyze_youtube
+
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test"}),
+            patch(
+                "urllib.request.urlopen",
+                side_effect=HTTPError("url", 429, "limit", {}, None),
+            ),
+            self.assertRaisesRegex(ValueError, "quota"),
+        ):
+            analyze_youtube(self.url)
+
+    def test_empty(self):
+        import io
+
+        from scripts.read import analyze_youtube
+
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "test"}),
+            patch("urllib.request.urlopen", return_value=io.BytesIO(b"{}")),
+            self.assertRaisesRegex(ValueError, "complete analysis"),
+        ):
+            analyze_youtube(self.url)
