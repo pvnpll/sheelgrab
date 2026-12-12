@@ -5,6 +5,7 @@ import html
 import json
 import logging
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -126,6 +127,12 @@ class Store:
 
 
 def allowed(uri):
+    # ChatGPT assigns one callback ID per app. The SDK subsequently requires
+    # an exact match against the full URI registered by that client.
+    if re.fullmatch(
+        r"https://chatgpt[.]com/connector/oauth/[A-Za-z0-9_-]{1,256}", str(uri)
+    ):
+        return True
     u = urlsplit(str(uri))
     return str(uri) in {
         "https://chatgpt.com/connector_platform_oauth_redirect",
@@ -412,6 +419,10 @@ def mount(app, backend, base):
     logging.getLogger("httpx").setLevel(logging.WARNING)
     sub = server.streamable_http_app()
     app.add_route("/pair", provider.pair, methods=["GET", "POST"])
+    # Some clients discover protected-resource metadata at the origin.
+    metadata = "/.well-known/oauth-protected-resource"
+    scoped = next(route for route in sub.routes if route.path == metadata + "/mcp")
+    app.add_route(metadata, scoped.endpoint, methods=["GET", "OPTIONS"])
     app.mount("/", sub)
 
     @asynccontextmanager

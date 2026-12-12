@@ -89,6 +89,24 @@ class InboxTest(unittest.TestCase):
             self.assertIn("cleared", send("disconnect"))
             self.assertFalse(self.store.get("pending", self.user))
 
+    def test_chatgpt_callbacks(self):
+        root = "/.well-known/oauth-protected-resource"
+        self.assertEqual(
+            self.client.get(root).json(), self.client.get(root + "/mcp").json()
+        )
+        self.assertTrue(
+            inbox.allowed("https://chatgpt.com/connector_platform_oauth_redirect")
+        )
+        prefix = "https://chatgpt.com/connector/oauth/"
+        for uri in (
+            prefix,
+            prefix + "id/extra",
+            prefix + "id?next=other",
+            prefix + "id#other",
+            prefix.replace(".com/", ".com.example.org/") + "id",
+        ):
+            self.assertFalse(inbox.allowed(uri))
+
     def test_reject_untrusted_redirect(self):
         result = self.client.post(
             "/register", json={"redirect_uris": ["https://example.com/callback"]}
@@ -101,7 +119,7 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(
             c.get("/.well-known/oauth-protected-resource/mcp").status_code, 200
         )
-        cb = "https://chatgpt.com/connector_platform_oauth_redirect"
+        cb = "https://chatgpt.com/connector/oauth/test-ID_123"
         opts = {"redirect_uris": [cb], "token_endpoint_auth_method": "none"}
         reg = c.post("/register", json=opts)
         self.assertEqual(reg.status_code, 201, reg.text)
