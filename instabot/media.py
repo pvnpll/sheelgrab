@@ -1,4 +1,5 @@
 import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -34,10 +35,7 @@ def media_url(value, attachment=False):
 
 
 def sources(message):
-    for url in re.findall(r'https://[^\s<>"\']+', str(message.get("text", ""))):
-        link = media_url(url.rstrip(".,!?)"))
-        if link:
-            return [link]
+    page = None
     for item in message.get("attachments") or []:
         if not isinstance(item, dict) or item.get("type") not in {
             "share",
@@ -55,9 +53,18 @@ def sources(message):
                 if link and link not in links:
                     links.append(link)
             if links:
-                return sorted(
-                    links, key=lambda x: x.startswith("https://www.instagram.com/")
-                )
+                direct = [x for x in links if not media_url(x)]
+                pages = [x for x in links if media_url(x)]
+                if direct:
+                    return (direct + pages)[:2]
+                if not page:
+                    page = pages[0]
+    if page:
+        return [page]
+    for url in re.findall(r'https://[^\s<>"\']+', str(message.get("text", ""))):
+        link = media_url(url.rstrip(".,!?)"))
+        if link:
+            return [link]
     return []
 
 
@@ -124,6 +131,21 @@ def retrieve(url, folder):
 def reason(error):
     if isinstance(error, SourceError):
         return str(error)
+    detail = str(error).lower()
+    for marker, category in (
+        ("429", "rate_limited"),
+        ("too many requests", "rate_limited"),
+        ("403", "access_denied"),
+        ("404", "not_found"),
+        ("certificate verify", "certificate_error"),
+        ("timed out", "timeout"),
+        ("login", "login_required"),
+        ("not available", "unavailable"),
+        ("requested format", "format_unavailable"),
+        ("unable to extract", "extraction_error"),
+    ):
+        if marker in detail:
+            return category
     for hint, label in (
         ("requires sign-in", "restricted"),
         ("five minutes", "duration_limit"),
@@ -137,10 +159,62 @@ def reason(error):
     return type(error).__name__
 
 
+def message_video(mid):
+    """Ask Meta for this signed webhook's message only. Never log the message ID."""
+    if not re.fullmatch(r"[a-zA-Z0-9_:=+-]{1,1024}", mid):
+        return
+    host = (
+        "graph.facebook.com"
+        if os.getenv("IG_LOGIN") == "unified"
+        else "graph.instagram.com"
+    )
+    version = os.environ["GRAPH_VERSION"]
+    try:
+        response = httpx.get(
+            f"https://{host}/{version}/{mid}",
+            params={"fields": "attachments,shares"},
+            headers={"Authorization": "Bearer " + os.environ["IG_TOKEN"]},
+            timeout=8,
+            follow_redirects=False,
+        )
+        if response.status_code != 200:
+            logging.getLogger("sheelgrab").warning(
+                "Message media lookup HTTP %d", response.status_code
+            )
+            return
+        result = response.json()
+        if result.get("id") != mid:
+            return
+        for field in ("attachments", "shares"):
+            for item in (result.get(field) or {}).get("data", []):
+                video = item.get("video_data") or {}
+                for value in (
+                    video.get("url"),
+                    video.get("src"),
+                    item.get("file_url"),
+                    item.get("media_url"),
+                    item.get("link"),
+                    item.get("url"),
+                ):
+                    link = media_url(value, True)
+                    if link and not media_url(link):
+                        return link
+        logging.getLogger("sheelgrab").warning("Message media lookup no_direct_video")
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError) as error:
+        logging.getLogger("sheelgrab").warning(
+            "Message media lookup %s", type(error).__name__
+        )
+
+
 def retrieve_job(job, folder):
-    for index, url in enumerate([job["url"], job.get("alternate")]):
-        if not url:
-            break
+    links = [job["url"]]
+    if job.get("alternate"):
+        links.append(job["alternate"])
+    elif job.get("message_id") and media_url(job["url"]):
+        direct = message_video(job["message_id"])
+        if direct:
+            links.insert(0, direct)
+    for index, url in enumerate(links):
         target = folder / str(index)
         target.mkdir()
         try:
@@ -151,6 +225,5 @@ def retrieve_job(job, folder):
                 "permalink" if media_url(url) else "attachment",
                 reason(error),
             )
-            if index or not job.get("alternate"):
+            if index == len(links) - 1:
                 raise
-    raise SourceError("missing_url")

@@ -15,7 +15,7 @@ from starlette.responses import RedirectResponse
 
 from cloud import Cloud, digest, signature
 import inbox
-from media import retrieve_job, sources
+from media import media_url, retrieve_job, sources
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 logger = logging.getLogger("sheelgrab")
@@ -104,6 +104,7 @@ def jobs(data, account, now):
                 "id": digest(account + ":" + msg["mid"]),
                 "sender": sender,
                 "url": url,
+                "message_id": msg["mid"] if msg.get("attachments") and len(links) == 1 and media_url(url) else "",
                 "alternate": links[1] if len(links) > 1 else "",
                 "time": stamp,
                 "account": account,
@@ -192,6 +193,9 @@ def process(job, backend):
                 video, audio = retrieve_job(job, Path(folder))
             except Exception:  # Each source logs a sanitized diagnostic.
                 text = FAILED
+                if media_url(job["url"]):
+                    text = ("I couldn’t download this reel from its Instagram page. "
+                            "If you have permission, send the video file as a DM attachment instead.")
             else:
                 link = backend.store(mid, video)
                 backend.enqueue({"id": "delete-" + mid, "delete": mid}, delay=3660)

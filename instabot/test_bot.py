@@ -121,6 +121,31 @@ class Tests(unittest.TestCase):
         self.send(other)
         self.assertFalse(self.backend.queue)
 
+    def test_native_before_text(self):
+        page = "https://www.instagram.com/reel/ABC_123/"
+        cdn = "https://example.fbcdn.net/clip.mp4"
+        self.assertEqual(extract({"text":page,"attachments":[
+            {"type":"share","payload":{"url":page}},
+            {"type":"ig_reel","payload":{"url":cdn}}]}), cdn)
+
+    def test_message_recovery(self):
+        page = "https://www.instagram.com/reel/ABC_123/"
+        cdn = "https://example.fbcdn.net/clip.mp4"
+        self.send(event({"attachments":[{"type":"ig_reel","payload":{"url":page}}]}))
+        data = {"id":"id1","attachments":{"data":[{"video_data":{"url":cdn}}]}}
+        with patch("media.httpx.get",return_value=httpx.Response(200,json=data)), patch(
+            "media.retrieve",return_value=(Path(__file__),True)) as fetch:
+            self.send(self.backend.queue[0][0], True)
+            self.assertEqual(fetch.call_args.args[0],cdn)
+
+    def test_message_unavailable_keeps_permalink(self):
+        page = "https://www.instagram.com/reel/ABC_123/"
+        self.send(event({"attachments":[{"type":"share","payload":{"url":page}}]}))
+        with patch("media.httpx.get",return_value=httpx.Response(400)), patch(
+            "media.retrieve",return_value=(Path(__file__),True)) as fetch:
+            self.send(self.backend.queue[0][0], True)
+            self.assertEqual(fetch.call_args.args[0],page)
+
     def test_dual_source(self):
         url = "https://example.fbcdn.net/file?secret=private"
         page = "https://www.instagram.com/reel/ABC_123/"
