@@ -1,0 +1,285 @@
+"""Prepare one public reel or local video for an assistant to inspect."""
+
+import argparse
+import importlib.util
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+
+def canonical(value):
+    u = urlsplit(value.strip())
+    host = u.hostname or ""
+    path = u.path.rstrip("/")
+    if u.scheme != "https" or u.username is not None or u.port not in (None, 443):
+        raise ValueError("Paste a full HTTPS video link.")
+    if host in ("instagram.com", "www.instagram.com", "m.instagram.com"):
+        match = re.fullmatch(r"/(reels?|p)/([\w-]{5,32})", path, re.ASCII)
+        if match:
+            kind = "p" if match[1] == "p" else "reel"
+            return f"https://www.instagram.com/{kind}/{match[2]}/"
+    if host in ("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"):
+        if host == "youtu.be":
+            code = path[1:]
+        elif path == "/watch":
+            code = parse_qs(u.query).get("v", [""])[0]
+        else:
+            code = path[8:] if path.startswith("/shorts/") else ""
+        if re.fullmatch(r"[\w-]{11}", code, re.ASCII):
+            return "https://www.youtube.com/watch?v=" + code
+    raise ValueError("Use a direct Instagram Reel, YouTube video or Shorts link.")
+
+
+def run(*args, timeout=120):
+    return subprocess.check_output(
+        args, timeout=timeout, stdin=subprocess.DEVNULL, text=True
+    )
+
+
+def dependencies(remote=False, speech=False):
+    missing = [name for name in ("ffmpeg", "ffprobe") if not shutil.which(name)]
+    if remote and not importlib.util.find_spec("yt_dlp"):
+        missing.append("yt-dlp (install requirements.txt)")
+    if speech and not importlib.util.find_spec("faster_whisper"):
+        missing.append("faster-whisper (optional transcription)")
+    return missing
+
+
+def transcribe(audio, model):
+    import wave
+
+    import numpy as np
+    from faster_whisper import WhisperModel
+
+    with wave.open(str(audio), "rb") as wav:
+        samples = (
+            np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2").astype(
+                np.float32
+            )
+            / 32768
+        )
+
+    engine = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=2)
+    segments, info = engine.transcribe(samples, vad_filter=True, beam_size=2)
+    return {
+        "language": info.language,
+        "segments": [
+            {"start": round(x.start, 2), "end": round(x.end, 2), "text": x.text.strip()}
+            for x in segments
+        ],
+    }
+
+
+def prepare(source, folder, start=0, frames=10, model=None):
+    missing = dependencies("://" in source, bool(model))
+    if missing:
+        raise ValueError("Missing: " + ", ".join(missing))
+
+    clip = folder / "reel.mp4"
+    if "://" in source:
+        url = canonical(source)
+        run(
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "--ignore-config",
+            "--no-playlist",
+            "--playlist-items",
+            "1",
+            "--no-progress",
+            "--compat-options",
+            "no-certifi",
+            "--max-filesize",
+            "120M",
+            "--retries",
+            "1",
+            "--socket-timeout",
+            "12",
+            "--match-filter",
+            "!is_live & duration <=? 300",
+            "--js-runtimes",
+            "node",
+            "-S",
+            "res:720,codec:h264",
+            "--merge-output-format",
+            "mp4",
+            "-o",
+            str(folder / "source.%(ext)s"),
+            url,
+            timeout=180,
+        )
+        inputs = [
+            p
+            for p in folder.glob("source.*")
+            if p.suffix in (".mp4", ".webm", ".mkv", ".mov")
+        ]
+        if len(inputs) != 1:
+            raise ValueError(
+                "No single video available. Try a direct link or a local MP4."
+            )
+        video = inputs[0]
+    else:
+        video = Path(source).resolve()
+        if not video.is_file() or video.suffix.lower() not in (
+            ".mp4",
+            ".webm",
+            ".mkv",
+            ".mov",
+        ):
+            raise ValueError("Expected an HTTPS reel link or a local video file.")
+    if video.stat().st_size > 250 * 1024**2:
+        raise ValueError("Use a video below 250 MiB.")
+    info = json.loads(
+        run(
+            "ffprobe",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-show_entries",
+            "format=duration:stream=codec_type,codec_name",
+            "-of",
+            "json",
+            video,
+        )
+    )
+    duration = float(info["format"]["duration"])
+    if not 0 <= start < duration <= 300:
+        raise ValueError("Use a clip up to five minutes and a start time inside it.")
+    codecs = {s["codec_type"]: s["codec_name"] for s in info["streams"]}
+    if "video" not in codecs:
+        raise ValueError("No video track.")
+    if (
+        video.suffix.lower() == ".mp4"
+        and codecs["video"] == "h264"
+        and codecs.get("audio", "aac") == "aac"
+    ):
+        shutil.copyfile(video, clip)
+    else:
+        run(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+            video,
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            clip,
+            timeout=300,
+        )
+    result = {
+        "video": str(clip),
+        "seconds": duration,
+        "has_audio": "audio" in codecs,
+        "frames": {},
+    }
+    for i in range(frames):
+        t = start + (duration - start) * i / frames
+        path = folder / f"frame-{i:02d}.jpg"
+        run(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-ss",
+            str(t),
+            "-i",
+            clip,
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=480:-2",
+            "-q:v",
+            "3",
+            path,
+        )
+        if path.exists():
+            result["frames"][str(round(t, 3))] = str(path)
+    if "audio" in codecs and (frames or model):
+        audio = folder / "speech.wav"
+        run(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-i",
+            clip,
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            audio,
+        )
+        result["audio"] = str(audio)
+        if model:
+            result["transcript"] = transcribe(audio, model)
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", nargs="?")
+    parser.add_argument("--check", action="store_true", help="Check video dependencies")
+    parser.add_argument(
+        "--transcribe",
+        action="store_true",
+        help="Transcribe locally with faster-whisper",
+    )
+    parser.add_argument(
+        "--model", default="base", help="Installed model folder or Whisper model size"
+    )
+    parser.add_argument(
+        "--start", type=float, default=0, help="Start sampling frames at this second"
+    )
+    parser.add_argument("--frames", type=int, choices=range(31), default=10)
+    args = parser.parse_args()
+    if args.check:
+        missing = dependencies(True, args.transcribe)
+        if missing:
+            sys.exit("Missing: " + ", ".join(missing))
+        print("Requested dependencies found.")
+        sys.exit(0)
+    if not args.source:
+        parser.error("Supply a URL or local video.")
+    folder = Path(tempfile.mkdtemp(prefix="reel-reader-"))
+    try:
+        print(
+            json.dumps(
+                prepare(
+                    args.source,
+                    folder,
+                    args.start,
+                    args.frames,
+                    args.model if args.transcribe else None,
+                ),
+                indent=2,
+            )
+        )
+    except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 - CLI cleanup boundary
+        shutil.rmtree(folder, ignore_errors=True)
+        if isinstance(e, subprocess.CalledProcessError):
+            sys.exit(
+                "Media preparation failed. Check public access, file format and FFmpeg. Try a local MP4."
+            )
+        if isinstance(e, subprocess.TimeoutExpired):
+            sys.exit("Timed out. Retry with a shorter local video.")
+        sys.exit(f"Could not prepare reel: {e}")
