@@ -133,6 +133,8 @@ def reason(error):
         return str(error)
     detail = str(error).lower()
     for marker, category in (
+        ("isn't available to everyone", "audience_restricted"),
+        ("certain audiences", "audience_restricted"),
         ("429", "rate_limited"),
         ("too many requests", "rate_limited"),
         ("403", "access_denied"),

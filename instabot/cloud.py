@@ -92,7 +92,7 @@ class Cloud:
         expiry = int(time.time()) + 3600
         path = f"/v/{job_id}/{expiry}"
         token = signature(self.key, path.encode())[7:]
-        return os.environ["BOT_URL"].rstrip("/") + path + "/" + token + ".mp4"
+        return os.environ["BOT_URL"].rstrip("/") + f"/download/{job_id}/{expiry}/{token}"
 
     def signed_download(self, job_id, expiry):
         blob = self.bucket.blob("media/" + job_id + ".mp4")
@@ -104,6 +104,7 @@ class Cloud:
             method="GET",
             service_account_email=os.environ["BOT_SERVICE_ACCOUNT"],
             access_token=self.credentials.token,
+            response_type="application/octet-stream",
             response_disposition='attachment; filename="sheelgrab.mp4"',
         )
 

@@ -15,7 +15,7 @@ from starlette.responses import RedirectResponse
 
 from cloud import Cloud, digest, signature
 import inbox
-from media import media_url, retrieve_job, sources
+from media import media_url, reason, retrieve_job, sources
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 logger = logging.getLogger("sheelgrab")
@@ -191,9 +191,12 @@ def process(job, backend):
         with TemporaryDirectory(prefix="sheelgrab-") as folder:
             try:
                 video, audio = retrieve_job(job, Path(folder))
-            except Exception:  # Each source logs a sanitized diagnostic.
+            except Exception as error:  # Each source logs a sanitized diagnostic.
                 text = FAILED
-                if media_url(job["url"]):
+                if reason(error) == "audience_restricted":
+                    text = ("Instagram limits who can view this reel, so I couldn’t download it. "
+                            "If you have permission, send the MP4 as a video attachment instead.")
+                elif media_url(job["url"]):
                     text = ("I couldn’t download this reel from its Instagram page. "
                             "If you have permission, send the video file as a DM attachment instead.")
             else:
@@ -228,6 +231,7 @@ async def task(request: Request):
     return Response(status_code=204)
 
 
+@app.get("/download/{mid}/{expiry}/{token}")
 @app.get("/v/{mid}/{expiry}/{token}.mp4")
 def download(mid: str, expiry: int, token: str):
     path = f"/v/{mid}/{expiry}"

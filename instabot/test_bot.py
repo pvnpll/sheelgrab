@@ -253,6 +253,14 @@ class Tests(unittest.TestCase):
             bot.reply("123", "Ready", "https://example.org/clip.mp4")
         self.post.assert_called_once()
 
+    def test_audience_restriction(self):
+        self.send(event({"text": "https://www.instagram.com/reel/DcDvSyzqo_Y/"}))
+        error = ValueError("Instagram download failed. This content isn't available to everyone: It can't be seen by certain audiences.")
+        with patch("media.retrieve", side_effect=error), self.assertLogs("sheelgrab") as logs:
+            self.send(self.backend.queue[0][0], True)
+        self.assertIn("audience_restricted", str(logs.output))
+        self.assertIn("limits who", self.post.call_args.kwargs["json"]["message"]["text"])
+
     def test_storage(self):
         service = Cloud.__new__(Cloud)
         service.key = "worker"
@@ -264,12 +272,16 @@ class Tests(unittest.TestCase):
             BOT_URL="https://testserver",
         ):
             url = service.store("a" * 64, "test.mp4")
+            self.assertIn("/download/", url)
+            self.assertFalse(url.endswith(".mp4"))
             self.backend.signed_download = MagicMock(
                 return_value="https://storage.googleapis.com/example"
             )
             self.assertEqual(
                 self.client.get(url, follow_redirects=False).status_code, 307
             )
+            old = url.replace("/download/", "/v/") + ".mp4"
+            self.assertEqual(self.client.get(old, follow_redirects=False).status_code, 307)
             self.assertEqual(
                 self.client.get(url.replace("a" * 64, "b" * 64)).status_code, 404
             )
@@ -277,6 +289,7 @@ class Tests(unittest.TestCase):
                 self.assertEqual(self.client.get(url).status_code, 410)
             service.signed_download(*self.backend.signed_download.call_args.args)
         args = service.bucket.blob.return_value.generate_signed_url.call_args.kwargs
+        self.assertEqual(args["response_type"], "application/octet-stream")
         self.assertEqual(args["response_disposition"], 'attachment; filename="sheelgrab.mp4"')
         self.assertAlmostEqual(
             args["expiration"].timestamp() - time.time(), 3600, delta=3
