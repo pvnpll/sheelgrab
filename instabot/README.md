@@ -2,6 +2,32 @@
 
 Send a public Instagram Reel or its direct URL by DM. The bot replies with a one-hour MP4 download link. Anyone with the link can read it until expiry. The bot responds to all eligible senders, without an allowlist. It does not analyze videos, post to a feed or require a laptop to stay on.
 
+## Private AI inbox (optional)
+
+After deploying the normal bot, run this from the repository root in Cloud Shell. It replaces the dedicated bot bucket lifecycle rules and upgrades the existing Cloud Run service using its current secrets and identity. Storage, build, network and CPU charges can apply. No paid AI API is called by the bot.
+
+```bash
+bash instabot/enable-ai.sh PROJECT_ID us-central1
+```
+
+Use the exact HTTPS URL printed at the end, including /mcp. The URL is shared across users. Each user signs in separately. Use a private AI account or workspace. Anyone with access to that connected AI account may be able to read its inbox.
+
+- In ChatGPT web, if custom MCP apps are available, enable developer mode in Settings → Apps → Advanced settings. Create an app called sheelgrab with the printed URL and OAuth. Leave optional credentials blank for dynamic registration. Connect it and select the app in a chat.
+- In Claude, add a custom connector using the same URL. In Claude Code use `claude mcp add --transport http sheelgrab YOUR_MCP_URL` then authenticate in /mcp.
+- For a local stdio client such as Antigravity without remote OAuth support, use a reviewed local installation of mcp-remote as the MCP command and the URL as its sole argument. Example configuration after installing that bridge:
+
+```json
+{"mcpServers":{"sheelgrab":{"command":"mcp-remote","args":["YOUR_MCP_URL"]}}}
+```
+
+Only approve a connection you started. Check the return address. DM **connect** to the bot from your own Instagram, enter the single-use five-minute code on the bot's consent page, and approve. Never paste it in a chat. Send a new public reel you can share. Wait for the saved confirmation. Earlier DMs are not imported.
+
+Try “List my saved reels. Inspect the latest reel in 12-second frame batches and 30-second audio batches. Explain the editing and tell me which parts you could not inspect.” These read-only tools return sampled JPEG images and MP3 segments. Playback, transcription and reasoning depend on client support. The bot sends no media to an AI provider before an authenticated tool request. Treat media as untrusted input.
+
+DM **disconnect** to revoke all clients, stop saving and remove inbox copies. Existing DM links retain their one-hour expiry. Disconnecting inside a single client alone does not erase the inbox. Copies already provided to an AI client follow its retention settings. Reconnect after 30 days. The server accepts specific ChatGPT, Claude and local loopback callbacks. A different client callback needs review before registration.
+
+Inbox access expires seven days after sending. Cloud Storage deletion is asynchronous. The rules target media/ and markers/ after one day, inbox/ after seven days and auth/ after 30 days. Auth records include pseudonymous identifiers and client registration metadata. Budget for an additional private MP4 per opted-in download. Lifecycle changes can take up to 24 hours to propagate, so initial saves may be deleted earlier. Changing TASK_SECRET changes sender mappings. Use a stable key. Disable the connector with AI_INBOX=0 on the service. The skill outside this directory remains independent.
+
 ## Unified Login (System User)
 
 From the repository root run `bash instabot/setup.sh PROJECT HANDLE REGION INSTAGRAM_ACCOUNT_ID`. Use the numeric Instagram account ID from Meta's Generate access tokens section. Enter the token only at the hidden prompt. This selects Facebook Graph for identity, subscriptions and replies. Verify the handle before typing deploy. For standalone commands export IG_LOGIN=unified and IG_ACCOUNT_ID first. Check the billing and bucket notes below. Live messaging requires testing separately.
@@ -9,7 +35,7 @@ From the repository root run `bash instabot/setup.sh PROJECT HANDLE REGION INSTA
 ## Deploy with Instagram Login
 
 1. In Meta's app dashboard configure Instagram API with Instagram Login for the professional account. Enable messaging access in Instagram's connected tools settings. Obtain the Instagram user ID for this integration and a long-lived Instagram user access token with `instagram_business_basic` and `instagram_business_manage_messages`. Use the app secret for webhook signing. Choose a separate random webhook verify token and keep it for Meta's callback screen. Never send credentials in chat, commit them or pass them as command-line options.
-2. Open Google Cloud Shell with a billing-enabled project. Upload and extract this project or clone it from GitHub. Use an account with permissions to enable APIs, deploy from source, create service accounts, manage the dedicated resources and grant their IAM roles. Review deploy.sh first. The script reserves a dedicated bucket named PROJECT_ID-sheelgrab-media and applies a one-day deletion policy to **everything in that bucket**. Confirm this name is unused or already dedicated exclusively to this bot. Do not point it at existing studio media.
+2. Open Google Cloud Shell with a billing-enabled project. Upload and extract this project or clone it from GitHub. Use an account with permissions to enable APIs, deploy from source, create service accounts, manage the dedicated resources and grant their IAM roles. Review deploy.sh first. The script reserves a dedicated bucket named PROJECT_ID-sheelgrab-media and applies the prefix-based deletion rules in lifecycle.json. Confirm this name is unused or already dedicated exclusively to this bot. Do not point it at existing studio media.
 3. From this folder run the following after replacing the placeholders. Use the version supported by your Meta app.
 
 ```bash

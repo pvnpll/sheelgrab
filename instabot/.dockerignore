@@ -7,3 +7,4 @@
 !vendor/
 !vendor/reader.py
 !vendor/LICENSE
+!inbox.py

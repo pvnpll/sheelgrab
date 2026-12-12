@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import RedirectResponse
 
 from cloud import Cloud, digest, signature
+import inbox
 from media import extract, retrieve
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -89,7 +90,9 @@ def jobs(data, account, now):
             stamp = int(stamp / 1000) if stamp > 10**11 else int(stamp)
             if not now - 23 * 3600 < stamp <= now + 300:
                 continue
+            command = str(msg.get("text", "")).strip().lower()
             yield {
+                "command": command if command in inbox.COMMANDS else "",
                 "id": digest(account + ":" + msg["mid"]),
                 "sender": sender,
                 "url": extract(msg),
@@ -138,11 +141,20 @@ def process(job, backend):
         or backend.seen(mid)
     ):
         return
+    command = job.get("command")
+    enabled = os.getenv("AI_INBOX") == "1"
+    if enabled and command in inbox.COMMANDS:
+        if backend.claim("sent-" + mid):
+            text = inbox.Store(backend).command(inbox.owner(backend, job["sender"]), command)
+            reply(job["sender"], text)
+        return
     # One request per sender per 30-second window, including help replies.
     slot = digest(job["sender"] + ":" + str(job["time"] // 30))
     if not backend.claim("rate-" + slot, mid) and not backend.claimed_by(slot, mid):
         return
     text = HELP
+    if enabled:
+        text += " DM connect to pair an AI client or disconnect to clear your inbox."
     if job["url"] and not backend.reserve(mid, int(os.getenv("DAILY_LIMIT", "30"))):
         text = "Today’s download limit has been reached. Try again after midnight in India."
     elif job["url"]:
@@ -161,6 +173,15 @@ def process(job, backend):
                     + " Anyone with this link can download it for one hour.\n"
                     + link
                 )
+                if enabled:
+                    try:
+                        saved = inbox.Store(backend).save(
+                            inbox.owner(backend, job["sender"]), mid, job["time"], video)
+                        if saved:
+                            text += " Saved to your AI inbox for 7 days."
+                    except Exception as error:
+                        logger.warning("Inbox save failed (%s)", type(error).__name__)
+                        text += " Could not save to AI inbox."
     if time.time() - job["time"] < 23 * 3600 and backend.claim("sent-" + mid):
         try:
             reply(job["sender"], text)
@@ -193,3 +214,7 @@ def download(mid: str, expiry: int, token: str):
             "Referrer-Policy": "no-referrer",
         },
     )
+
+
+if os.getenv("AI_INBOX") == "1":
+    inbox.mount(app, cloud, required("BOT_URL").rstrip("/"))
