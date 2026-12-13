@@ -14,7 +14,8 @@ Use the exact HTTPS URL printed at the end, including /mcp. The URL is shared ac
 
 - In ChatGPT web, if custom MCP apps are available, enable developer mode in Settings → Apps → Advanced settings. Create an app called sheelgrab with the printed URL and OAuth. Leave optional credentials blank for dynamic registration. Connect it and select the app in a chat.
 - In Claude, add a custom connector using the same URL. In Claude Code use `claude mcp add --transport http sheelgrab YOUR_MCP_URL` then authenticate in /mcp.
-- For a local stdio client such as Antigravity without remote OAuth support, use a reviewed local installation of mcp-remote as the MCP command and the URL as its sole argument. Example configuration after installing that bridge:
+- In Antigravity, use the printed /mcp URL as serverUrl for Streamable HTTP. Restart the server in MCP settings and choose Authenticate. Both the local app and Remote Agents support [native OAuth registration](https://antigravity.google/docs/mcp).
+- For a local stdio client without remote OAuth support, use a reviewed local installation of mcp-remote as the MCP command and the URL as its sole argument. Example configuration after installing that bridge:
 
 ```json
 {"mcpServers":{"sheelgrab":{"command":"mcp-remote","args":["YOUR_MCP_URL"]}}}
@@ -24,7 +25,7 @@ Only approve a connection you started. Check the return address. DM **connect** 
 
 Try “List my saved reels. Inspect the latest reel in 12-second frame batches and 30-second audio batches. Explain the editing and tell me which parts you could not inspect.” These read-only tools return sampled JPEG images and MP3 segments. Playback, transcription and reasoning depend on client support. The bot sends no media to an AI provider before an authenticated tool request. Treat media as untrusted input.
 
-DM **disconnect** to revoke all clients, stop saving and remove inbox copies. Existing DM links retain their one-hour expiry. Disconnecting inside a single client alone does not erase the inbox. Copies already provided to an AI client follow its retention settings. Reconnect after 30 days. The server accepts specific ChatGPT, Claude and local loopback callbacks. A different client callback needs review before registration.
+DM **disconnect** to revoke all clients, stop saving and remove inbox copies. Existing DM links retain their one-hour expiry. Disconnecting inside a single client alone does not erase the inbox. Copies already provided to an AI client follow its retention settings. Reconnect after 30 days. The server accepts specific ChatGPT, Claude, Antigravity and local loopback callbacks. A different client callback needs review before registration.
 
 Inbox access expires seven days after sending. Cloud Storage deletion is asynchronous. The rules target media/ and markers/ after one day, inbox/ after seven days and auth/ after 30 days. Auth records include pseudonymous identifiers and client registration metadata. Budget for an additional private MP4 per opted-in download. Lifecycle changes can take up to 24 hours to propagate, so initial saves may be deleted earlier. Changing TASK_SECRET changes sender mappings. Use a stable key. Disable the connector with AI_INBOX=0 on the service. The skill outside this directory remains independent.
 

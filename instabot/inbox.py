@@ -138,6 +138,8 @@ def allowed(uri):
         "https://chatgpt.com/connector_platform_oauth_redirect",
         "https://claude.ai/api/mcp/auth_callback",
         "https://claude.com/api/mcp/auth_callback",
+        "https://antigravity.google/oauth-callback",
+        "https://antigravity.google.com/oauth/callback",
     } or (
         u.scheme == "http"
         and u.hostname in {"localhost", "127.0.0.1", "::1"}

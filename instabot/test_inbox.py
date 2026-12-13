@@ -114,12 +114,29 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(result.status_code, 400)
 
     def test_pair_and_read(self):
+        self.pair_and_read("https://chatgpt.com/connector/oauth/test-ID_123")
+
+    def test_antigravity_local(self):
+        self.pair_and_read("https://antigravity.google/oauth-callback")
+
+    def test_antigravity_remote(self):
+        self.pair_and_read("https://antigravity.google.com/oauth/callback")
+
+    def test_antigravity_exact_redirects(self):
+        for uri in (
+            "https://antigravity.google.example.org/oauth-callback",
+            "https://antigravity.google/oauth-callback?next=elsewhere",
+            "https://antigravity.google.com/oauth/callback/extra",
+        ):
+            result = self.client.post("/register", json={"redirect_uris": [uri]})
+            self.assertEqual(result.status_code, 400)
+
+    def pair_and_read(self, cb):
         c = self.client
         self.assertEqual(c.post("/mcp").status_code, 401)
         self.assertEqual(
             c.get("/.well-known/oauth-protected-resource/mcp").status_code, 200
         )
-        cb = "https://chatgpt.com/connector/oauth/test-ID_123"
         opts = {"redirect_uris": [cb], "token_endpoint_auth_method": "none"}
         reg = c.post("/register", json=opts)
         self.assertEqual(reg.status_code, 201, reg.text)
