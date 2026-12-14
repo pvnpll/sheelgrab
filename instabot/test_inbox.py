@@ -89,6 +89,30 @@ class InboxTest(unittest.TestCase):
             self.assertIn("cleared", send("disconnect"))
             self.assertFalse(self.store.get("pending", self.user))
 
+    def test_client_migration_does_not_move_access(self):
+        provider = inbox.Provider(lambda: self.backend, self.base)
+        cb = "https://chatgpt.com/connector/oauth/sample"
+        opts = {"redirect_uris": [cb], "token_endpoint_auth_method": "none"}
+        registration = self.client.post("/register", json=opts).json()
+        cid = registration["client_id"]
+        with patch.dict(os.environ, IG_ACCOUNT_ID="99"):
+            self.assertEqual(provider.lookup_client(cid).client_id, cid)
+        legacy = provider.clients().get("client", cid, True)
+        self.store.put("client", cid, legacy, 300)
+        self.store.put("access", "old-token", {"subject": self.user}, 300)
+        with patch.dict(os.environ, IG_ACCOUNT_ID="99", PREVIOUS_IG_ACCOUNT_ID=""):
+            self.assertIsNone(provider.lookup_client(cid))
+            with patch.dict(os.environ, PREVIOUS_IG_ACCOUNT_ID="42"):
+                self.assertEqual(provider.lookup_client(cid).client_id, cid)
+                self.assertIsNone(provider.store().get("access", "old-token"))
+                self.assertIsNone(provider.lookup_client("unknown"))
+            self.assertEqual(provider.lookup_client(cid).client_id, cid)
+            self.assertIsNone(
+                inbox.Provider(
+                    lambda: self.backend, "https://other.example"
+                ).lookup_client(cid)
+            )
+
     def test_chatgpt_callbacks(self):
         root = "/.well-known/oauth-protected-resource"
         self.assertEqual(
@@ -166,7 +190,12 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertEqual(page.headers["referrer-policy"], "strict-origin")
         for origin in ("null", "https://other.example"):
-            self.assertEqual(c.post(flow, headers={"origin": origin}, data={"code": "invalid"}).status_code, 403)
+            self.assertEqual(
+                c.post(
+                    flow, headers={"origin": origin}, data={"code": "invalid"}
+                ).status_code,
+                403,
+            )
         code = self.store.command(self.user, "connect").split(" is ")[1].split(".")[0]
         result = c.post(flow, headers={"origin": self.base}, data={"code": code})
         self.assertEqual(result.status_code, 303, result.text)

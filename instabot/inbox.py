@@ -54,9 +54,9 @@ def owner(backend, sender):
 
 
 class Store:
-    def __init__(self, backend):
+    def __init__(self, backend, *, namespace=None):
         self.bucket = backend.bucket
-        self.base = "auth/" + os.environ["IG_ACCOUNT_ID"] + "/"
+        self.base = "auth/" + (namespace or os.environ["IG_ACCOUNT_ID"]) + "/"
 
     def blob(self, kind, key):
         return self.bucket.blob(self.base + kind + "/" + digest(key))
@@ -169,16 +169,50 @@ class Provider:
             map(allowed, client_info.redirect_uris)
         ):
             raise RegistrationError("invalid_redirect_uri", "Unsupported callback")
-        await self.write(
+        await asyncio.to_thread(
+            self.clients().put,
             "client",
             client_info.client_id,
             client_info.model_dump(mode="json"),
             30 * DAY,
         )
 
+    def clients(self):
+        # Client software belongs to the issuer. Grants, tokens and inboxes
+        # remain scoped to the receiving Instagram account.
+        return Store(self.backend(), namespace="issuer-" + digest(self.base))
+
+    def lookup_client(self, client_id):
+        clients = self.clients()
+        data = clients.get("client", client_id)
+        migrate = data is None
+        if migrate:
+            # Only look up existing registrations from explicitly trusted accounts.
+            # Never synthesize a registration or import an OAuth grant.
+            for account in (
+                os.environ["IG_ACCOUNT_ID"],
+                os.getenv("PREVIOUS_IG_ACCOUNT_ID", ""),
+            ):
+                if not re.fullmatch(r"[0-9]+", account):
+                    continue
+                legacy = Store(self.backend(), namespace=account)
+                data = legacy.get("client", client_id)
+                if data is not None:
+                    break
+        if not data or data.get("client_id") != client_id:
+            return None
+        client = OAuthClientInformationFull(**data)
+        if not client.redirect_uris or not all(map(allowed, client.redirect_uris)):
+            return None
+        if migrate:
+            remaining = int((client.client_id_issued_at or 0) + 30 * DAY - time.time())
+            if remaining <= 0:
+                return None
+            clients.put("client", client_id, data, remaining)
+        return client
+
     async def get_client(self, client_id):
-        data = await self.read("client", client_id)
-        return OAuthClientInformationFull(**data) if data else None
+        return await asyncio.to_thread(self.lookup_client, client_id)
 
     async def authorize(self, client, params):
         if params.resource and str(params.resource).rstrip("/") != self.resource:
