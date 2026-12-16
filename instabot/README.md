@@ -27,6 +27,8 @@ Try “List my saved reels. Inspect the latest reel in 12-second frame batches a
 
 DM **disconnect** to revoke all clients, stop saving and remove inbox copies. Existing DM links retain their one-hour expiry. Disconnecting inside a single client alone does not erase the inbox. Copies already provided to an AI client follow its retention settings. Reconnect after 30 days. The server accepts specific ChatGPT, Claude, Antigravity and local loopback callbacks. A different client callback needs review before registration.
 
+Ask “Show my saved reels” and then “Open reel 2”. The MCP server asks clients to show numbered visual descriptions, duration and time sent in India, keeping IDs internal. Clients may render images differently. The private thumbnail is a sampled video frame stored in MP4 metadata. Older saves generate previews on demand. `list_reels` defaults to five newest items. Use `offset` and `limit` (up to ten) to page or `include_covers=false` for text only.
+
 Inbox access expires seven days after sending. Cloud Storage deletion is asynchronous. The rules target media/ and markers/ after one day, inbox/ after seven days and auth/ after 30 days. Auth records include pseudonymous identifiers and client registration metadata. Budget for an additional private MP4 per opted-in download. Lifecycle changes can take up to 24 hours to propagate, so initial saves may be deleted earlier. Changing TASK_SECRET changes sender mappings. Use a stable key. Disable the connector with AI_INBOX=0 on the service. The skill outside this directory remains independent.
 
 ## Unified Login (System User)

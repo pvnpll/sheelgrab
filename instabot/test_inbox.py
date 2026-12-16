@@ -22,6 +22,7 @@ class Blob:
         self.name = name
         self.bucket = bucket
         self.generation = 1
+        self.metadata = bucket.meta.get(name)
 
     def reload(self, **kwargs):
         if self.name not in self.bucket:
@@ -40,16 +41,21 @@ class Blob:
 
     def upload_from_filename(self, path, **kwargs):
         self.upload_from_string(Path(path).read_bytes(), **kwargs)
+        self.bucket.meta[self.name] = self.metadata
 
     def download_to_filename(self, path, **kwargs):
         Path(path).write_bytes(self.bucket[self.name])
 
 
 class Bucket(dict):
+    def __init__(self):
+        super().__init__()
+        self.meta = {}
+
     def blob(self, name):
         return Blob(self, name)
 
-    def list_blobs(self, prefix):
+    def list_blobs(self, prefix, fields=None):
         return [self.blob(k) for k in self if k.startswith(prefix)]
 
 
@@ -256,7 +262,29 @@ class InboxTest(unittest.TestCase):
             self.store.save(self.other, "other", stamp, path)
             self.store.save(self.user, "expired", stamp - 8 * 86400, path)
             self.assertTrue(self.store.save(self.user, "mine", stamp, path))
-        reels = call("list_reels")
+        with patch.object(
+            Blob,
+            "download_to_filename",
+            side_effect=AssertionError("unexpected download"),
+        ):
+            reels = call("list_reels")
+        blocks = reels.json()["result"]["content"]
+        import json
+
+        row = json.loads(blocks[0]["text"])
+        self.assertEqual(row["duration_seconds"], 2)
+        self.assertIn("IST", row["sent_ist"])
+        self.assertEqual(row["number"], 1)
+        self.assertEqual(blocks[1]["mimeType"], "image/jpeg")
+        self.assertLessEqual(len(blocks[1]["data"]), 7200)
+        self.assertEqual(
+            len(call("list_reels", include_covers=False).json()["result"]["content"]), 1
+        )
+        self.backend.bucket.meta.clear()
+        self.assertEqual(
+            call("list_reels").json()["result"]["content"][1]["type"], "image"
+        )
+        self.assertIn("No more", call("list_reels", offset=1).text)
         self.assertIn("mine", reels.text, reels.text[:500])
         self.assertNotIn("other", reels.text)
         self.assertNotIn("expired", reels.text)
