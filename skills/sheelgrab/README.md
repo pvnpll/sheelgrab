@@ -2,6 +2,22 @@
 
 Give an assistant a public Instagram Reel, YouTube Short, YouTube watch link or local video. sheelgrab prepares an MP4, timestamped stills and a speech track. Optional offline transcription adds timestamped text. Your assistant interprets the material it can actually open.
 
+## Shot breakdowns and remake plans
+
+Ask “How was this reel made?”, “Find the reveal”, “Separate the music and speech”, or “Make a storyboard and a shot-by-shot production plan from 0:15 to 0:42”. Sheelgrab uses [JuneYaooo’s rea-video](https://github.com/JuneYaooo/rea-video/tree/410421a3bc1006249e61253c5ad93ec3ac83eecb) as an optional Apache-2.0 dependency. The ordinary reader works without it.
+
+From this skill directory with Git and FFmpeg available, install once in an isolated Python environment. Python 3.11 or 3.12 is recommended.
+
+```sh
+python3 -m venv ~/.venvs/sheelgrab
+. ~/.venvs/sheelgrab/bin/activate
+python3 -m pip install -r requirements-breakdown.txt
+python3 scripts/breakdown.py video.mp4 -o my-report
+python3 scripts/breakdown.py video.mp4 --start 00:15 --end 00:42 --light -o excerpt
+```
+
+Open `report.html` locally. Keep the folder together for illustrations, Markdown, shot data and VIDEO.md. A full run may download hundreds of MB of model weights. Light mode skips speech recognition, OCR and stem separation. Both modes can download detection weights. External model analysis requires explicit `--vlm` and provider credentials. Report times start at zero for an excerpt. Read [the detailed workflow](references/breakdown.md) for visual review, PDF export and remake options.
+
 ## Install
 
 ```sh

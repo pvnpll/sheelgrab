@@ -1,0 +1,2 @@
+-r requirements.txt
+rea-video[ocr,asr] @ git+https://github.com/JuneYaooo/rea-video.git@410421a3bc1006249e61253c5ad93ec3ac83eecb

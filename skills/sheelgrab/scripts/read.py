@@ -185,7 +185,7 @@ def validate_range(start, end):
         raise ValueError("Use a nonnegative start and an end later than the start.")
 
 
-def prepare(source, folder, start=0, frames=10, model=None, end=None):
+def resolve_media(source, folder, start, end, model=None):
     validate_range(start, end)
     origin = 0
     missing = dependencies("://" in source, bool(model))
@@ -278,6 +278,13 @@ def prepare(source, folder, start=0, frames=10, model=None, end=None):
     codecs = {s["codec_type"]: s["codec_name"] for s in info["streams"]}
     if "video" not in codecs:
         raise ValueError("No video track.")
+    return video, origin, duration, stop, codecs
+
+
+def prepare(source, folder, start=0, frames=10, model=None, end=None):
+    video, origin, duration, stop, codecs = resolve_media(
+        source, folder, start, end, model
+    )
     engine = None
     if model:
         from faster_whisper import WhisperModel
