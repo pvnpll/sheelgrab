@@ -38,9 +38,12 @@ class Cloud:
         self.endpoint = os.environ["BOT_URL"].rstrip("/") + "/task"
 
     def enqueue(self, job, delay=0):
+        queue = self.queue
+        if job.get("analysis") and os.getenv("SEPARATE_ANALYSIS_QUEUE") == "1":
+            queue += "-analysis"
         body = json.dumps(job, separators=(",", ":")).encode()
         task = {
-            "name": self.queue + "/tasks/" + job["id"],
+            "name": queue + "/tasks/" + job["id"],
             "dispatchDeadline": "900s",
             "httpRequest": {
                 "url": self.endpoint,
@@ -57,7 +60,7 @@ class Cloud:
                 time.time() + delay, UTC
             ).isoformat()
         res = self.session.post(
-            "https://cloudtasks.googleapis.com/v2/" + self.queue + "/tasks",
+            "https://cloudtasks.googleapis.com/v2/" + queue + "/tasks",
             json={"task": task},
             timeout=5,
         )

@@ -4,3 +4,5 @@ httpx==0.28.1
 yt-dlp==2026.12.6
 google-cloud-storage>=3,<4
 mcp==1.30.0
+rea-video[asr] @ https://codeload.github.com/JuneYaooo/rea-video/zip/410421a3bc1006249e61253c5ad93ec3ac83eecb
+rapidocr>=3.4,<4

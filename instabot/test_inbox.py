@@ -31,6 +31,9 @@ class Blob:
     def upload_from_string(self, data, **kwargs):
         if kwargs.get("if_generation_match") == 0 and self.name in self.bucket:
             raise PreconditionFailed("exists")
+        if kwargs.get("if_generation_match") and self.name not in self.bucket:
+            raise PreconditionFailed("deleted")
+        self.bucket.meta[self.name] = self.metadata
         self.bucket[self.name] = data
 
     def download_as_text(self, **kwargs):
@@ -274,6 +277,28 @@ class InboxTest(unittest.TestCase):
         row = json.loads(blocks[0]["text"])
         self.assertEqual(row["duration_seconds"], 2)
         self.assertIn("IST", row["sent_ist"])
+        import reel_analysis
+
+        key = row["reel"]
+        self.assertIn("unavailable", call("reel_breakdown", reel=f"{stamp}-other").text)
+        reel_analysis.write(
+            reel_analysis.record(self.store, self.user, key),
+            {
+                "status": "ready",
+                "profile": "light",
+                "sections": {"overview": "Saved shot evidence"},
+                "images": {"storyboard": blocks[1]["data"]},
+            },
+            0,
+        )
+        self.assertIn("Saved shot evidence", call("reel_breakdown").text)
+        self.assertIn("ready", call("list_reels", include_covers=False).text)
+        self.assertEqual(
+            call("reel_breakdown", section="storyboard").json()["result"]["content"][0][
+                "type"
+            ],
+            "image",
+        )
         self.assertEqual(row["number"], 1)
         self.assertEqual(blocks[1]["mimeType"], "image/jpeg")
         self.assertLessEqual(len(blocks[1]["data"]), 7200)

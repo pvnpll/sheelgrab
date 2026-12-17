@@ -16,6 +16,7 @@ from google.api_core.exceptions import NotFound
 
 from cloud import Cloud, digest, signature
 import inbox
+import reel_analysis
 from media import media_url, reason, retrieve_job, sources
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -159,6 +160,11 @@ def reply(sender, text, link=None):
 
 def process(job, backend):
     mid = job["id"]
+    if job.get("analysis"):
+        if (job["account"] == required("IG_ACCOUNT_ID") and os.getenv("AI_INBOX") == "1"
+                and reel_analysis.mode() in ("light", "full")):
+            reel_analysis.process(inbox.Store(backend), job)
+        return
     if job.get("delete"):
         backend.delete(job["delete"])
         return
@@ -210,10 +216,16 @@ def process(job, backend):
                 )
                 if enabled:
                     try:
-                        saved = inbox.Store(backend).save(
-                            inbox.owner(backend, job["sender"]), mid, job["time"], video)
-                        if saved:
+                        store = inbox.Store(backend)
+                        user = inbox.owner(backend, job["sender"])
+                        if store.save(user, mid, job["time"], video):
                             text += " Saved to your AI inbox for 7 days."
+                            try:
+                                reel = f'{job["time"]:010d}-{mid}'
+                                if reel_analysis.queue(backend, store, user, reel, job["account"]):
+                                    text += " Breakdown queued for your AI client."
+                            except Exception as error:
+                                logger.warning("Analysis queue failed (%s)", type(error).__name__)
                     except Exception as error:
                         logger.warning("Inbox save failed (%s)", type(error).__name__)
                         text += " Could not save to AI inbox."

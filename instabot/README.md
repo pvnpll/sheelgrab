@@ -95,3 +95,19 @@ From the repository root run `bash instabot/setup.sh PROJECT_ID HANDLE us-centra
 In the Meta app, configure the callback for Instagram Login. Avoid replacing an unrelated active callback. Save the same verify token and enable messages. Return to the prompt and type `subscribe` to request the account subscription. Existing subscriptions require a manual check. Confirm with an app-role test DM before opening access to the public.
 
 The default shared quota is 30 distinct retrieval jobs per India calendar day, including failed retrievals. The worker uses a Cloud Storage generation check to coordinate concurrent jobs. This does not cap all charges. Incoming requests, repeated file downloads, secret versions and container images can still generate usage. Check billing alerts and artifact retention before launch.
+
+## Automatic private reel breakdowns
+
+Upgrade an existing AI inbox from the repo root in Google Cloud Shell.
+
+```bash
+bash instabot/enable-analysis.sh songs-stills us-central1 light
+```
+
+The script creates a separate Cloud Tasks queue with one concurrent analysis, grants the existing service identity enqueue access and redeploys the same Cloud Run service. It preserves account settings and credentials. Refresh your client's MCP tools after deployment. Send a new reel from a paired sender, then ask “How was my latest reel made?” Check `list_reels` for analysis status and `reel_breakdown` for the private result. No second Instagram DM is sent. Previously saved reels still have frames and audio. This release does not backfill them.
+
+Only successfully saved opt-in inbox videos trigger analysis. Unpaired senders still get their usual download link. Task payloads carry a pseudonymous owner and reel key, with the existing signed task authentication. Analysis uses the bot's own dependency on [JuneYaooo's rea-video](https://github.com/JuneYaooo/rea-video/tree/410421a3bc1006249e61253c5ad93ec3ac83eecb) (Apache-2.0). No standalone skill files are imported or installed. The bot runs deterministic local analysis. No external video model is configured. Model weights may download. Cloud Run compute, storage, queue and build costs can apply.
+
+The default `light` profile skips OCR, speech recognition, speaker recognition and stem separation. Pass `full` instead to request those local models, which need more memory and time. Large jobs can exceed the 640-second analysis budget or instance memory. Check the report for actual track availability. Set `REEL_ANALYSIS=off` on Cloud Run to stop new processing. Without the upgrade script the image uses the existing queue unless `SEPARATE_ANALYSIS_QUEUE=1` is set.
+
+`reel_breakdown` takes the reel ID or `latest`. Read `overview` for VIDEO.md, `report` for Markdown, `storyboard` and `audio` for images, or a returned chapter name for shot details and remake guidance. Continue with the returned next_offset. The audio image is a chart. Use reel_audio to listen. The connected assistant verifies uncertain results when asked. The bot stores report text and previews only. It does not retain raw stems, render a remake or run paid generation. Reports follow the original reel's seven-day access window and disconnect cleanup. Existing inbox lifecycle rules cover the extra objects. If analysis is delayed, failed or unavailable, the MP4 and normal MCP tools remain usable.
