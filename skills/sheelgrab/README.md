@@ -37,11 +37,19 @@ For a direct check, run one of these commands with your own file or URL.
 
 ```sh
 python3 scripts/read.py "my video.mp4"
-python3 scripts/read.py "my video.mp4" --start 12 --frames 1
+python3 scripts/read.py "lecture.mp4"
+python3 scripts/read.py "lecture.mp4" --start 10:30 --end 12:00
+python3 scripts/read.py "lecture.mp4" --start 01:02:00
+python3 scripts/read.py "lecture.mp4" --end 90
+python3 scripts/read.py "my video.mp4" --start 12 --end 13 --frames 1
 python3 scripts/read.py "my video.mp4" --frames 0
 ```
 
-The last command prepares only the MP4. Frame times are approximate. The five-minute limit, 250 MiB source cap and 120 MiB per-stream download limit keep this focused on short clips. A server may omit size information, so ensure sufficient temporary storage. Remove the generated temporary folder after use. Local input is preserved.
+Without timestamps, the reader covers the full video. Optional start and end times use seconds, MM:SS or HH:MM:SS. The end is exclusive and stops at the video end if earlier. Both options trim video, audio and transcription. For public links the reader requests a section through yt-dlp. Some sites may transfer additional data or reject seeking. Use a local copy if needed.
+
+Selections over five minutes return an ordered JSON `chunks` array with one MP4 per five minutes and a shorter final part when needed. Each part has its own frame budget and speech track. Short selections keep the single-object response. Frame keys and transcript times are approximate seconds on the original timeline. Add each part’s `start` to timestamps from local playback. The last command above prepares MP4 files only.
+
+Allow enough disk space for the input and all generated parts. Local files have no preset size limit. Downloads request a 2 GiB per-stream limit and reject completed sources over 4 GiB. Size information may be missing. Remove the generated temporary folder after use. Local input is preserved.
 
 ## Optional transcription
 

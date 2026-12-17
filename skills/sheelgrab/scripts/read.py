@@ -3,6 +3,7 @@
 import argparse
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -133,11 +134,10 @@ def download(*args, timeout):
     raise ValueError(f"{service} download failed. {detail}")
 
 
-def transcribe(audio, model):
+def transcribe(audio, engine, offset):
     import wave
 
     import numpy as np
-    from faster_whisper import WhisperModel
 
     with wave.open(str(audio), "rb") as wav:
         samples = (
@@ -147,25 +147,62 @@ def transcribe(audio, model):
             / 32768
         )
 
-    engine = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=2)
     segments, info = engine.transcribe(samples, vad_filter=True, beam_size=2)
     return {
         "language": info.language,
         "segments": [
-            {"start": round(x.start, 2), "end": round(x.end, 2), "text": x.text.strip()}
+            {
+                "start": round(offset + x.start, 3),
+                "end": round(offset + x.end, 3),
+                "text": x.text.strip(),
+            }
             for x in segments
         ],
     }
 
 
-def prepare(source, folder, start=0, frames=10, model=None):
+def timestamp(value):
+    if not re.fullmatch(r"(?:[0-9]+:){0,2}[0-9]+(?:\.[0-9]+)?", value):
+        raise argparse.ArgumentTypeError("Use seconds, MM:SS or HH:MM:SS.")
+    first, *rest = map(float, value.split(":"))
+    for part in rest:
+        if part >= 60:
+            raise argparse.ArgumentTypeError(
+                "Clock components after ':' must be below 60."
+            )
+        first = first * 60 + part
+    if not math.isfinite(first):
+        raise argparse.ArgumentTypeError("Invalid timestamp.")
+    return first
+
+
+def validate_range(start, end):
+    if (
+        not math.isfinite(start)
+        or start < 0
+        or (end is not None and (not math.isfinite(end) or end <= start))
+    ):
+        raise ValueError("Use a nonnegative start and an end later than the start.")
+
+
+def prepare(source, folder, start=0, frames=10, model=None, end=None):
+    validate_range(start, end)
+    origin = 0
     missing = dependencies("://" in source, bool(model))
     if missing:
         raise ValueError("Missing: " + ", ".join(missing))
 
-    clip = folder / "reel.mp4"
     if "://" in source:
         url = canonical(source)
+        section = []
+        if start or end is not None:
+            # Seek at the source so a short request can work on a large video.
+            origin = start
+            section = [
+                "--download-sections",
+                f"*{start}-{end if end is not None else 'inf'}",
+                "--force-keyframes-at-cuts",
+            ]
         download(
             sys.executable,
             "-m",
@@ -178,13 +215,14 @@ def prepare(source, folder, start=0, frames=10, model=None):
             "--compat-options",
             "no-certifi",
             "--max-filesize",
-            "120M",
+            "2G",
             "--retries",
             "1",
             "--socket-timeout",
             "12",
             "--match-filter",
-            "!is_live & duration <=? 300",
+            "!is_live",
+            *section,
             "--js-runtimes",
             "node",
             "-S",
@@ -194,7 +232,7 @@ def prepare(source, folder, start=0, frames=10, model=None):
             "-o",
             str(folder / "source.%(ext)s"),
             url,
-            timeout=180,
+            timeout=3600,
         )
         inputs = [
             p
@@ -215,8 +253,10 @@ def prepare(source, folder, start=0, frames=10, model=None):
             ".mov",
         ):
             raise ValueError("Expected an HTTPS reel link or a local video file.")
-    if video.stat().st_size > 250 * 1024**2:
-        raise ValueError("Use a video below 250 MiB.")
+    if "://" in source and video.stat().st_size > 4 * 1024**3:
+        raise ValueError(
+            "Download exceeds 4 GiB. Request a shorter range or use a local file."
+        )
     info = json.loads(
         run(
             "ffprobe",
@@ -232,13 +272,51 @@ def prepare(source, folder, start=0, frames=10, model=None):
         )
     )
     duration = float(info["format"]["duration"])
-    if not 0 <= start < duration <= 300:
-        raise ValueError("Use a clip up to five minutes and a start time inside it.")
+    if not math.isfinite(duration) or duration <= 0 or start >= origin + duration:
+        raise ValueError("Start must be inside the video.")
+    stop = min(origin + duration, end) if end is not None else origin + duration
     codecs = {s["codec_type"]: s["codec_name"] for s in info["streams"]}
     if "video" not in codecs:
         raise ValueError("No video track.")
+    engine = None
+    if model:
+        from faster_whisper import WhisperModel
+
+        engine = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=2)
+
+    parts = []
+    for index in range(math.ceil((stop - start) / 300)):
+        begin = start + index * 300
+        finish = min(begin + 300, stop)
+        target = folder if stop - start <= 300 else folder / f"part-{index + 1:04d}"
+        if target != folder:
+            target.mkdir()
+        parts.append(
+            render(
+                video,
+                target,
+                begin - origin,
+                begin,
+                finish - begin,
+                frames,
+                engine,
+                codecs,
+                duration,
+            )
+        )
+    if len(parts) == 1:
+        return parts[0]
+    return {"start": start, "end": stop, "seconds": stop - start, "chunks": parts}
+
+
+def render(
+    video, folder, seek, begin, duration, frames, engine, codecs, source_duration
+):
+    clip = folder / "reel.mp4"
     if (
-        video.suffix.lower() == ".mp4"
+        seek == 0
+        and duration == source_duration
+        and video.suffix.lower() == ".mp4"
         and codecs["video"] == "h264"
         and codecs.get("audio", "aac") == "aac"
     ):
@@ -251,8 +329,12 @@ def prepare(source, folder, start=0, frames=10, model=None):
             "-nostdin",
             "-protocol_whitelist",
             "file",
+            "-ss",
+            str(seek),
             "-i",
             video,
+            "-t",
+            str(duration),
             "-map",
             "0:v:0",
             "-map",
@@ -270,12 +352,14 @@ def prepare(source, folder, start=0, frames=10, model=None):
         )
     result = {
         "video": str(clip),
+        "start": begin,
+        "end": begin + duration,
         "seconds": duration,
         "has_audio": "audio" in codecs,
         "frames": {},
     }
     for i in range(frames):
-        t = start + (duration - start) * i / frames
+        t = duration * i / frames
         path = folder / f"frame-{i:02d}.jpg"
         run(
             "ffmpeg",
@@ -295,8 +379,8 @@ def prepare(source, folder, start=0, frames=10, model=None):
             path,
         )
         if path.exists():
-            result["frames"][str(round(t, 3))] = str(path)
-    if "audio" in codecs and (frames or model):
+            result["frames"][str(round(begin + t, 3))] = str(path)
+    if "audio" in codecs and (frames or engine):
         audio = folder / "speech.wav"
         run(
             "ffmpeg",
@@ -313,12 +397,12 @@ def prepare(source, folder, start=0, frames=10, model=None):
             audio,
         )
         result["audio"] = str(audio)
-        if model:
-            result["transcript"] = transcribe(audio, model)
+        if engine:
+            result["transcript"] = transcribe(audio, engine, begin)
     return result
 
 
-def analyze_youtube(source):
+def analyze_youtube(source, start=0, end=None):
     """Use Google's native YouTube video input only when explicitly selected."""
     from urllib.error import HTTPError, URLError
     from urllib.request import Request, urlopen
@@ -341,11 +425,19 @@ def analyze_youtube(source):
         "a timestamped scene breakdown, spoken highlights and visible text. "
         "Distinguish direct observations from interpretation and note uncertainty."
     )
+    validate_range(start, end)
+    media = {"fileData": {"fileUri": url}}
+    if start or end is not None:
+        metadata = {"startOffset": f"{start:.6f}s"}
+        if end is not None:
+            metadata["endOffset"] = f"{end:.6f}s"
+        media["videoMetadata"] = metadata
+        prompt += f" Only analyze the supplied interval. Use original timestamps starting at {start} seconds."
     payload = {
         "contents": [
             {
                 "role": "user",
-                "parts": [{"fileData": {"fileUri": url}}, {"text": prompt}],
+                "parts": [media, {"text": prompt}],
             }
         ]
     }
@@ -402,7 +494,10 @@ if __name__ == "__main__":
         "--model", default="base", help="Installed model folder or Whisper model size"
     )
     parser.add_argument(
-        "--start", type=float, default=0, help="Start sampling frames at this second"
+        "--start", type=timestamp, default=0, help="Start at seconds, MM:SS or HH:MM:SS"
+    )
+    parser.add_argument(
+        "--end", type=timestamp, help="Stop at this original timestamp (exclusive)"
     )
     parser.add_argument("--frames", type=int, choices=range(31), default=10)
     parser.add_argument(
@@ -412,18 +507,14 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     if args.gemini:
-        if (
-            args.check
-            or args.transcribe
-            or args.start
-            or args.frames != 10
-            or args.model != "base"
-        ):
-            parser.error("Use --gemini with only a YouTube URL.")
+        if args.check or args.transcribe or args.frames != 10 or args.model != "base":
+            parser.error("Use --gemini with a YouTube URL and optional timestamps.")
         if not args.source:
             parser.error("Supply a public YouTube URL.")
         try:
-            print(json.dumps(analyze_youtube(args.source), indent=2))
+            print(
+                json.dumps(analyze_youtube(args.source, args.start, args.end), indent=2)
+            )
         except ValueError as exc:
             sys.exit(str(exc))
         sys.exit(0)
@@ -452,6 +543,7 @@ if __name__ == "__main__":
                     args.start,
                     args.frames,
                     args.model if args.transcribe else None,
+                    end=args.end,
                 ),
                 indent=2,
             )

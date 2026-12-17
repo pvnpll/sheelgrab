@@ -4,7 +4,7 @@ This repository contains two independently installed projects.
 
 | Project | Purpose | Setup |
 | --- | --- | --- |
-| [sheelgrab skill](skills/sheelgrab/) | Prepare short videos for your AI assistant | [Skill instructions](skills/sheelgrab/README.md) |
+| [sheelgrab skill](skills/sheelgrab/) | Prepare videos or selected time ranges for your AI assistant | [Skill instructions](skills/sheelgrab/README.md) |
 | [Instagram DM bot](instabot/) | Reply to eligible Instagram DMs with temporary MP4 links | [Google Cloud deployment](instabot/README.md) |
 
 ## Install the skill

@@ -181,3 +181,111 @@ class Gemini(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "complete analysis"),
         ):
             analyze_youtube(self.url)
+
+
+class LongVideos(unittest.TestCase):
+    def test_clock(self):
+        import argparse
+
+        from scripts.read import timestamp
+
+        self.assertEqual(timestamp("1:02:03.5"), 3723.5)
+        self.assertEqual(timestamp("62:03"), 3723)
+        for bad in ["-1", "1:60", "2:3:4:5", "nan"]:
+            with self.assertRaises(argparse.ArgumentTypeError):
+                timestamp(bad)
+        for end in (10, 9):
+            with self.assertRaises(ValueError):
+                prepare("missing.mp4", Path("."), start=10, end=end)
+
+    def test_full_and_selection(self):
+        import wave
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            src = folder / "long.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=blue:s=64x64:r=2:d=303",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=303:sample_rate=16000",
+                    "-c:v",
+                    "libx264",
+                    "-c:a",
+                    "aac",
+                    src,
+                ],
+                check=True,
+            )
+            parts = prepare(str(src), folder, frames=1)["chunks"]
+            self.assertEqual(
+                [(p["start"], p["end"]) for p in parts], [(0, 300), (300, 303)]
+            )
+            self.assertIn("300.0", parts[1]["frames"])
+            out = prepare(str(src), folder, start=299, end=301, frames=2)
+            self.assertEqual(list(out["frames"]), ["299.0", "300.0"])
+            with wave.open(out["audio"]) as wav:
+                self.assertAlmostEqual(
+                    wav.getnframes() / wav.getframerate(), 2, delta=0.08
+                )
+            self.assertEqual(
+                float(
+                    subprocess.check_output(
+                        [
+                            "ffprobe",
+                            "-v",
+                            "error",
+                            "-show_entries",
+                            "format=duration",
+                            "-of",
+                            "csv=p=0",
+                            out["video"],
+                        ]
+                    )
+                ),
+                2,
+            )
+            self.assertTrue(src.exists())
+
+    def test_remote_range_is_not_applied_twice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+
+            def fetch(*args, **kwargs):
+                self.assertIn("*3600-3602", args)
+                self.assertIn("--force-keyframes-at-cuts", args)
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-v",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=red:s=64x64:d=2",
+                        folder / "source.mp4",
+                    ],
+                    check=True,
+                )
+
+            with (
+                patch("scripts.read.dependencies", return_value=[]),
+                patch("scripts.read.download", side_effect=fetch),
+            ):
+                result = prepare(
+                    "https://youtu.be/abcdefghijk",
+                    folder,
+                    start=3600,
+                    end=3602,
+                    frames=1,
+                )
+            self.assertEqual(result["seconds"], 2)
+            self.assertIn("3600.0", result["frames"])
